@@ -308,7 +308,7 @@ position and depth of each:
 | --- | --- | --- |
 | `drill` | A round hole whose diameter equals the tool's, within 0.01 mm. | Pecks at the centre, one `depth_per_pass` at a time, retracting 1 mm above the work between pecks. |
 | `bore` | A round hole larger than the tool, either through (any size), or blind and no wider than two tool diameters. | A helix of `G2`/`G3` arcs along the wall, one turn per pass, then a flat circle at the bottom. The tool follows the wall only: up to two tool diameters this clears the hole, wider than that it leaves a core (see below). |
-| `pocket` | A blind recess, or a blind round hole wider than two tool diameters. | Cleared completely: concentric offsets from the middle outwards, then a finishing ring along the wall, at every depth. |
+| `pocket` | A blind recess, or a blind round hole wider than two tool diameters. | Cleared completely: concentric offsets from the middle outwards, then a finishing ring along the wall, at every depth. The tool centre may run in empty space beside the recess (a hole the stock already has, or the outside of the stock), so a recess narrower than the tool next to such a space, like a counterbore around an existing hole, is still cut. |
 | `contour` | A **through** region that is not a round hole: a window, a slot, a trim of the outline. | Only the outline is cut, at every depth. |
 
 Features are cut in a fixed order: `drill`, then `bore`, then `pocket`, then the contours, inner

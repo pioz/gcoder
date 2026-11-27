@@ -9,6 +9,7 @@ typedef struct {
     FeatureKind kind;
     Shape region;                 /* material to remove (owned) */
     Shape keepout;                /* keepout of the feature's lowest layer (owned copy) */
+    Shape stock;                  /* stock section of the feature's lowest layer (owned copy) */
     double z_top, z_bottom;       /* material extent, before through_extra */
     bool through;                 /* z_bottom is the stock bottom */
     bool outer;                   /* region reaches the outside of the stock */

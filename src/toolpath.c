@@ -446,14 +446,24 @@ static void pocket_link(Emit *e, const Shape *allowed, const double q[2], double
 }
 
 /* At every depth: the offsets of the allowed tool-centre area from the innermost outwards, then its
-   boundary as the finishing ring. */
+   boundary as the finishing ring. The tool centre may be anywhere within a tool radius of the region
+   that is the region itself or empty space (a hole or the outside of the stock), and no closer than
+   a tool radius to the keepout. Empty space counts so that a region narrower than the tool beside
+   it, such as a counterbore around a hole the stock already has, is still cut. The region is grown
+   by the tolerance before the rest of the stock is taken away, because its edge follows the stock's
+   only within the tolerance. */
 static void cut_pocket(Emit *e, const Feature *f, int idx, const DoubleList *levels)
 {
     const Config *cfg = e->cfg;
     double r = tool_radius(cfg), step = cfg->stepover * cfg->tool_diameter;
-    Shape grown, c0;
+    Shape grown, c0, near, own, other, reachable;
+    shape_offset(&f->region, r, &near);
+    shape_offset(&f->region, cfg->tolerance, &own);
+    shape_difference(&f->stock, &own, &other);
+    shape_difference(&near, &other, &reachable);
     shape_offset(&f->keepout, r, &grown);
-    shape_difference(&f->region, &grown, &c0);
+    shape_difference(&reachable, &grown, &c0);
+    shape_free(&near); shape_free(&own); shape_free(&other); shape_free(&reachable);
     shape_free(&grown);
     if (shape_is_empty(&c0)) { shape_free(&c0); return; }
 

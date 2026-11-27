@@ -323,6 +323,33 @@ TEST(bore_slot_trim_and_pocket_have_no_errors)
     run_free(&r);
 }
 
+/* A counterbore around a hole the stock already has: the ring to remove is narrower than the tool,
+   so the tool centre has to run in the hole. Twice the tool wide it is one helix, wider a pocket. */
+static void check_counterbore(double hole, double d, FeatureKind kind)
+{
+    Config cfg = make_cfg();
+    double holes[1][3] = { { 30, 15, hole } };
+    Mesh target = plate();
+    add_circle_hole(&target, 30, 15, hole, 0, 1.5);
+    add_circle_hole(&target, 30, 15, d, 1.5, 3);
+    Run r = verify_job(shape_plate(60, 30, 3, holes, 1, 64), target, &cfg);
+    if (r.c.ok) {
+        CHECK(r.c.features.count == 1 && r.c.features.items[0].kind == kind);
+        CHECK_ISSUES(r.c.issues.count == 0, &r.c.issues);
+        double mid = (hole + d) / 4;                                  /* radius at the middle of the ring */
+        CHECK_NEAR(at(&r.result, 30 + mid, 15), -1.5, 1e-6);
+        CHECK_NEAR(at(&r.result, 30, 15 - mid), -1.5, 1e-6);
+        CHECK_NEAR(at(&r.result, 30 + d / 2 + 0.2, 15), 0, 1e-6);     /* the wall is untouched */
+    }
+    run_free(&r);
+}
+
+TEST(counterbore_around_a_stock_hole_is_cut)
+{
+    check_counterbore(2.1, 4, FEAT_BORE);
+    check_counterbore(3.4, 5, FEAT_POCKET);
+}
+
 TEST(window_slug_is_loose_piece_warning)
 {
     Config cfg = make_cfg();
@@ -970,6 +997,7 @@ int main(void)
     RUN(apply_fraction_stops_midway);
     RUN(drilled_hole_verifies_clean);
     RUN(bore_slot_trim_and_pocket_have_no_errors);
+    RUN(counterbore_around_a_stock_hole_is_cut);
     RUN(window_slug_is_loose_piece_warning);
     RUN(sharp_inner_corners_are_leftover_warnings);
     RUN(slot_narrower_than_tool_is_leftover_error);

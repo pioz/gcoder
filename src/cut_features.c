@@ -39,6 +39,7 @@ void features_free(FeatureList *f)
     for (int i = 0; i < f->count; i++) {
         shape_free(&f->items[i].region);
         shape_free(&f->items[i].keepout);
+        shape_free(&f->items[i].stock);
     }
     free(f->items);
     memset(f, 0, sizeof *f);
@@ -184,8 +185,10 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
             if (hit) {
                 shape_free(&hit->f.region);
                 shape_free(&hit->f.keepout);
+                shape_free(&hit->f.stock);
                 hit->f.region = cd->region;
                 shape_copy(&L->keepout, &hit->f.keepout);
+                shape_copy(&L->stock, &hit->f.stock);
                 hit->f.z_bottom = L->z_bottom;
                 hit->last_layer = i;
                 hit->matched = true;
@@ -194,6 +197,7 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
                 memset(&nw, 0, sizeof nw);
                 nw.f.region = cd->region;
                 shape_copy(&L->keepout, &nw.f.keepout);
+                shape_copy(&L->stock, &nw.f.stock);
                 nw.f.z_top = L->z_top;
                 nw.f.z_bottom = L->z_bottom;
                 nw.is_circle = cd->is_circle;
@@ -232,7 +236,9 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
             if (fabs(d - tool) <= 2 * FINISH_PRECISION) f->kind = FEAT_DRILL;
             else if (d < tool - 2 * FINISH_PRECISION)
                 ok = fail(err, "hole at (%.3f, %.3f) has diameter %.4g, smaller than the %.4g-mm tool", f->cx, f->cy, d, tool);
-            else if (f->through || d <= 2 * tool) f->kind = FEAT_BORE;
+            /* One helix clears a blind hole up to twice the tool wide; the fitted diameter of a hole
+               modelled at exactly that size may come out a hair above it. */
+            else if (f->through || d <= 2 * tool + 2 * FINISH_PRECISION) f->kind = FEAT_BORE;
             else f->kind = FEAT_POCKET;
         } else {
             f->kind = f->through ? FEAT_CONTOUR : FEAT_POCKET;
@@ -250,6 +256,7 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
         for (int w = 0; w < work.count; w++) {
             shape_free(&work.items[w].f.region);
             shape_free(&work.items[w].f.keepout);
+            shape_free(&work.items[w].f.stock);
         }
     }
     free(work.items);
