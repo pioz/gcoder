@@ -16,7 +16,7 @@ typedef struct {
 } Move;
 typedef struct { Move *items; int count, cap; double safe_z; } Toolpath;
 
-/* Sorts in place: drill, bore, pocket, inner contour, outer contour; nearest neighbour by (cx, cy)
+/* Sorts in place: drill, bore, pocket, slope, inner contour, outer contour; nearest neighbour by (cx, cy)
    from (0, 0) inside each group. A feature that starts at or below another's bottom and whose
    region, grown by tool diameter + 2 x tolerance (the reach of its cutter), meets the other's region
    is moved after it. */

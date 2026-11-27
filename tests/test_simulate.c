@@ -350,6 +350,60 @@ TEST(counterbore_around_a_stock_hole_is_cut)
     check_counterbore(3.4, 5, FEAT_POCKET);
 }
 
+/* A ramp across the whole plate, 2 mm deep over 12 mm: one slope, cut in passes that move in Y and Z
+   together, leaving the surface within the finishing precision and nothing to report. */
+TEST(open_ramp_is_cut_to_the_surface)
+{
+    Config cfg = make_cfg();
+    Run r = verify_job(plate(), shape_ramp_plate(60, 30, 3, 0, 60, 12, 1), &cfg);
+    if (r.c.ok) {
+        CHECK(r.c.features.count == 1 && r.c.features.items[0].kind == FEAT_SLOPE);
+        if (r.c.features.count == 1) {
+            CHECK_NEAR(r.c.features.items[0].z_top, 0, 1e-9);
+            CHECK_NEAR(r.c.features.items[0].z_bottom, -2, 1e-9);
+        }
+        CHECK_ISSUES(r.c.issues.count == 0, &r.c.issues);
+        /* the ramp is z = -2 + y / 6 from the stock top */
+        double ys[4] = { 0.5, 3, 6, 11 };
+        for (int k = 0; k < 4; k++) {
+            double want = -2 + ys[k] / 6;
+            CHECK(at(&r.result, 30, ys[k]) >= want - 1e-3);
+            CHECK(at(&r.result, 30, ys[k]) <= want + 0.01);
+            CHECK(at(&r.result, 2.3, ys[k]) <= want + 0.01);
+        }
+        CHECK_NEAR(at(&r.result, 30, 13.5), 0, 1e-6);         /* the flat top behind the ramp */
+        bool sloped_move = false;
+        double deepest_pass = 0;
+        for (int i = 0; i < r.c.toolpath.count; i++) {
+            const Move *m = &r.c.toolpath.items[i], *p = i ? &r.c.toolpath.items[i - 1] : m;
+            if (m->kind == MOVE_FEED && m->y != p->y && m->z != p->z) sloped_move = true;
+            if (m->kind == MOVE_FEED && m->z < deepest_pass) deepest_pass = m->z;
+        }
+        CHECK(sloped_move);
+        CHECK(deepest_pass >= -2 - 1e-9);
+    }
+    run_free(&r);
+}
+
+/* With a wall at each side the flat tool cannot follow the slope right up to the wall: it leaves a
+   thin wedge there, which is reported but is no error. Nothing is gouged. */
+TEST(ramp_between_walls_leaves_a_wedge_at_each_wall)
+{
+    Config cfg = make_cfg();
+    Run r = verify_job(plate(), shape_ramp_plate(60, 30, 3, 20, 40, 12, 1), &cfg);
+    if (r.c.ok) {
+        CHECK(r.c.features.count == 1 && r.c.features.items[0].kind == FEAT_SLOPE);
+        CHECK_ISSUES(!issues_have_error(&r.c.issues), &r.c.issues);
+        CHECK_ISSUES(count_issues(&r.c.issues, "leftover", SEV_WARNING) == 2, &r.c.issues);
+        CHECK(count_issues(&r.c.issues, "gouge", SEV_ERROR) == 0);
+        CHECK(at(&r.result, 30, 6) <= -1 + 0.01);
+        CHECK(at(&r.result, 30, 6) >= -1 - 1e-3);
+        CHECK_NEAR(at(&r.result, 19.5, 6), 0, 1e-6);          /* the walls are untouched */
+        CHECK_NEAR(at(&r.result, 40.5, 6), 0, 1e-6);
+    }
+    run_free(&r);
+}
+
 TEST(window_slug_is_loose_piece_warning)
 {
     Config cfg = make_cfg();
@@ -998,6 +1052,8 @@ int main(void)
     RUN(drilled_hole_verifies_clean);
     RUN(bore_slot_trim_and_pocket_have_no_errors);
     RUN(counterbore_around_a_stock_hole_is_cut);
+    RUN(open_ramp_is_cut_to_the_surface);
+    RUN(ramp_between_walls_leaves_a_wedge_at_each_wall);
     RUN(window_slug_is_loose_piece_warning);
     RUN(sharp_inner_corners_are_leftover_warnings);
     RUN(slot_narrower_than_tool_is_leftover_error);

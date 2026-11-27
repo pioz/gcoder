@@ -188,6 +188,29 @@ TEST(writes_gcode_and_summary)
     result_free(&r);
 }
 
+/* The whole job on a target with a ramp: a slope in the summary, and moves in Y and Z together. */
+TEST(ramp_is_written_as_a_slope)
+{
+    Dir d = make_dir("", "2");
+    write_stl(&d, "stock", plate());
+    write_stl(&d, "target", shape_ramp_plate(60, 30, 3, 0, 60, 12, 1));
+    char *argv[] = { "gcoder", d.conf };
+    Result r = run(argv, 2);
+    CHECK(r.code == 0);
+    CHECK_CONTAINS(r.out, "slope");
+    CHECK_CONTAINS(r.out, "Wrote");
+    CHECK(strstr(r.out, "warning") == NULL && strstr(r.err, "warning") == NULL);
+    FILE *f = fopen(d.nc, "r");
+    CHECK(f != NULL);
+    bool both = false;
+    char line[256];
+    while (f && fgets(line, sizeof line, f))
+        if (strncmp(line, "G1", 2) == 0 && strchr(line, 'Y') && strchr(line, 'Z')) both = true;
+    if (f) fclose(f);
+    CHECK(both);
+    result_free(&r);
+}
+
 TEST(nothing_to_cut)
 {
     Dir d = make_dir("", "2");
@@ -760,6 +783,7 @@ TEST(stock_over_48_million_cells_is_refused)
 int main(void)
 {
     RUN(writes_gcode_and_summary);
+    RUN(ramp_is_written_as_a_slope);
     RUN(nothing_to_cut);
     RUN(config_error_goes_to_stderr);
     RUN(tool_too_large_is_error_without_file);
