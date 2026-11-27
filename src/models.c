@@ -1,7 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "models.h"
 
-#include <fnmatch.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -35,7 +34,7 @@ static int pick(const MeshList *list, const char *glob, MeshList *dst)
 {
     int n = 0;
     for (int i = 0; i < list->count; i++) {
-        if (fnmatch(glob, list->items[i].name, 0) != 0) continue;
+        if (!glob_match(glob, list->items[i].name)) continue;
         Mesh body;
         memset(&body, 0, sizeof body);
         snprintf(body.name, sizeof body.name, "%s", list->items[i].name);

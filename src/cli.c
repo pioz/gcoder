@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "platform.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -148,7 +149,7 @@ static bool write_gcode(const Job *job, Error *err)
     bool ok = fwrite(job->gcode.data, 1, job->gcode.len, f) == job->gcode.len;
     ok = fflush(f) == 0 && ok;
     ok = fclose(f) == 0 && ok;
-    ok = ok && rename(tmp, job->cfg.output) == 0;
+    ok = ok && file_replace(tmp, job->cfg.output);
     if (!ok) {
         remove(tmp);
         return fail(err, "cannot write %s", job->cfg.output);

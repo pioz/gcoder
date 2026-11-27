@@ -8,24 +8,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#include "tmpdir.h"
 
 #define TEST(name) static void name(void)
 #define FUSION TEST_DATA_DIR "/fusion_naming.3mf"
 
-static char tmpdir[64];
+static char tmpdir[TEST_DIR_MAX];
 
 static void tmp_begin(void)
 {
-    snprintf(tmpdir, sizeof tmpdir, "/tmp/gcoder_models_XXXXXX");
-    if (!mkdtemp(tmpdir)) { perror("mkdtemp"); exit(2); }
+    test_tmpdir(tmpdir, "gcoder_models");
 }
 
 static void tmp_path(char *out, size_t n, const char *name) { snprintf(out, n, "%s/%s", tmpdir, name); }
 
 static void tmp_end(const char *const *files, int n)
 {
-    for (int i = 0; i < n; i++) { char p[256]; tmp_path(p, sizeof p, files[i]); unlink(p); }
+    for (int i = 0; i < n; i++) { char p[512]; tmp_path(p, sizeof p, files[i]); unlink(p); }
     rmdir(tmpdir);
 }
 
@@ -64,10 +63,29 @@ static void write_3mf(const char *path, const char *xml)
                                                   MZ_DEFAULT_COMPRESSION));
 }
 
+TEST(glob_patterns_match_whole_names)
+{
+    CHECK(glob_match("vite*", "vite1"));
+    CHECK(glob_match("vite*", "vite"));
+    CHECK(!glob_match("vite*", "la vite"));
+    CHECK(glob_match("*", ""));
+    CHECK(glob_match("*", "anything"));
+    CHECK(glob_match("screw?", "screw4"));
+    CHECK(!glob_match("screw?", "screw"));
+    CHECK(!glob_match("screw?", "screw12"));
+    CHECK(glob_match("a*b*c", "a-b-b-c"));
+    CHECK(!glob_match("a*b*c", "a-b-b-cd"));
+    CHECK(glob_match("*-3mm", "92457-3mm"));
+    CHECK(!glob_match("Base", "base"));          /* case matters */
+    CHECK(glob_match("[x]", "[x]"));             /* brackets are literal */
+    CHECK(!glob_match("", "x"));
+    CHECK(glob_match("", ""));
+}
+
 TEST(stl_binary_round_trip)
 {
     tmp_begin();
-    char p[256]; Error e; Mesh a = shape_plate(20, 10, 3, NULL, 0, 8), b;
+    char p[512]; Error e; Mesh a = shape_plate(20, 10, 3, NULL, 0, 8), b;
     tmp_path(p, sizeof p, "plate.stl");
     CHECK(stl_write(p, &a, &e));
     CHECK(stl_read(p, &b, &e));
@@ -85,7 +103,7 @@ TEST(stl_binary_round_trip)
 TEST(stl_ascii_is_read)
 {
     tmp_begin();
-    char p[256]; Error e; Mesh m;
+    char p[512]; Error e; Mesh m;
     tmp_path(p, sizeof p, "tri.stl");
     FILE *fp = fopen(p, "w");
     fputs("solid t\n facet normal 0 0 1\n  outer loop\n   vertex 0 0 0\n   vertex 1 0 0\n"
@@ -138,7 +156,7 @@ static const char *SMALL_3MF =
 TEST(item_transform_is_applied)
 {
     tmp_begin();
-    char p[256]; MeshList l; char unit[16]; Error e;
+    char p[512]; MeshList l; char unit[16]; Error e;
     tmp_path(p, sizeof p, "t.3mf");
     write_3mf(p, SMALL_3MF);
     CHECK(threemf_read(p, &l, unit, &e));
@@ -156,7 +174,7 @@ TEST(item_transform_is_applied)
 TEST(components_object_is_error)
 {
     tmp_begin();
-    char p[256]; MeshList l; char unit[16]; Error e = {{0}};
+    char p[512]; MeshList l; char unit[16]; Error e = {{0}};
     tmp_path(p, sizeof p, "c.3mf");
     write_3mf(p, "<model unit=\"millimeter\"><resources><object id=\"1\" name=\"asm\"><components>"
                  "<component objectid=\"2\"/></components></object></resources>"
@@ -240,7 +258,7 @@ static void stl_config(Config *c, const char *stock, const char *target)
 TEST(up_axis_y)
 {
     tmp_begin();
-    char p[256]; Error e; IssueList is = {0}; Models m; Config c;
+    char p[512]; Error e; IssueList is = {0}; Models m; Config c;
     tmp_path(p, sizeof p, "s.stl");
     /* plate whose thickness (5) runs along Y: build with Z thickness, then swap Y and Z */
     Mesh a = shape_plate(30, 20, 5, NULL, 0, 8);
@@ -262,7 +280,7 @@ TEST(up_axis_y)
 TEST(units_cm_scales_by_ten)
 {
     tmp_begin();
-    char p[256]; Error e; IssueList is = {0}; Models m; Config c;
+    char p[512]; Error e; IssueList is = {0}; Models m; Config c;
     tmp_path(p, sizeof p, "s.stl");
     write_stl_plate(p, 3, 2, 1);
     stl_config(&c, p, p);
@@ -281,7 +299,7 @@ TEST(units_cm_scales_by_ten)
 TEST(implausible_thickness_warns_about_units)
 {
     tmp_begin();
-    char p[256]; Error e; IssueList is = {0}; Models m; Config c;
+    char p[512]; Error e; IssueList is = {0}; Models m; Config c;
     tmp_path(p, sizeof p, "s.stl");
     write_stl_plate(p, 30, 20, 0.03);
     stl_config(&c, p, p);
@@ -328,7 +346,7 @@ TEST(inspect_lists_names_and_sizes)
 static void expect_3mf_error(const char *xml, const char *entry, const char *want)
 {
     tmp_begin();
-    char p[256]; MeshList l; char unit[16]; Error e = {{0}};
+    char p[512]; MeshList l; char unit[16]; Error e = {{0}};
     tmp_path(p, sizeof p, "bad.3mf");
     CHECK(mz_zip_add_mem_to_archive_file_in_place(p, entry, xml, strlen(xml), NULL, 0, MZ_DEFAULT_COMPRESSION));
     CHECK(!threemf_read(p, &l, unit, &e));
@@ -345,7 +363,7 @@ static void expect_3mf_error(const char *xml, const char *entry, const char *wan
 TEST(truncated_binary_stl_is_error)
 {
     tmp_begin();
-    char p[256], q[256]; Error e = {{0}}; Mesh m;
+    char p[512], q[512]; Error e = {{0}}; Mesh m;
     tmp_path(p, sizeof p, "full.stl");
     tmp_path(q, sizeof q, "cut.stl");
     write_stl_plate(p, 5, 5, 1);
@@ -363,7 +381,7 @@ TEST(truncated_binary_stl_is_error)
 TEST(ascii_stl_bad_vertex_is_error)
 {
     tmp_begin();
-    char p[256]; Error e = {{0}}; Mesh m;
+    char p[512]; Error e = {{0}}; Mesh m;
     tmp_path(p, sizeof p, "bad.stl");
     FILE *fp = fopen(p, "w");
     fputs("solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 x 0\nvertex 0 1 0\n"
@@ -407,7 +425,7 @@ TEST(threemf_malformed_transform_is_error)
 TEST(threemf_unknown_unit_is_error)
 {
     tmp_begin();
-    char p[256]; Config c = fusion_config(); Models m; IssueList is = {0}; Error e = {{0}};
+    char p[512]; Config c = fusion_config(); Models m; IssueList is = {0}; Error e = {{0}};
     tmp_path(p, sizeof p, "u.3mf");
     write_3mf(p, "<model unit=\"furlong\"><resources><object id=\"1\" name=\"a\"><mesh><vertices>"
                  "<vertex x=\"0\" y=\"0\" z=\"0\"/><vertex x=\"1\" y=\"0\" z=\"0\"/><vertex x=\"0\" y=\"1\" z=\"0\"/>"
@@ -445,7 +463,7 @@ TEST(missing_3mf_reports_path)
 static void check_thickness_warns(double t, bool warns)
 {
     tmp_begin();
-    char p[256]; Error e; IssueList is = {0}; Models m; Config c;
+    char p[512]; Error e; IssueList is = {0}; Models m; Config c;
     tmp_path(p, sizeof p, "s.stl");
     write_stl_plate(p, 30, 20, t);
     stl_config(&c, p, p);
@@ -468,7 +486,7 @@ TEST(thickness_warning_boundaries)
 TEST(large_flat_stock_does_not_warn)
 {
     tmp_begin();
-    char p[256]; Error e; IssueList is = {0}; Models m; Config c;
+    char p[512]; Error e; IssueList is = {0}; Models m; Config c;
     tmp_path(p, sizeof p, "s.stl");
     write_stl_plate(p, 4000, 100, 10);
     stl_config(&c, p, p);
@@ -481,6 +499,7 @@ TEST(large_flat_stock_does_not_warn)
 
 int main(void)
 {
+    RUN(glob_patterns_match_whole_names);
     RUN(stl_binary_round_trip);
     RUN(stl_ascii_is_read);
     RUN(fusion_3mf_has_three_named_bodies);

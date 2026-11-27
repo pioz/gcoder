@@ -7,6 +7,8 @@
 void path_stem(const char *path, char *out, size_t size)
 {
     const char *base = strrchr(path, '/');
+    const char *back = strrchr(path, '\\');     /* a Windows path as the user typed it */
+    if (back && (!base || back > base)) base = back;
     base = base ? base + 1 : path;
     snprintf(out, size, "%s", base);
     char *dot = strrchr(out, '.');

@@ -23,6 +23,9 @@ void issues_free(IssueList *l);
 
 /* v, or 0 when it would print as "-0.000" with three decimals. */
 double print_mm(double v);
+/* Whole-string match of s against a pattern where '*' is any run of characters (also none) and
+   '?' is any one character; everything else is literal and case matters. */
+bool glob_match(const char *pattern, const char *s);
 
 typedef struct { char *data; size_t len, cap; } StrBuf;
 void sb_printf(StrBuf *sb, const char *fmt, ...);

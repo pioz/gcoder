@@ -70,7 +70,9 @@ static void load_font(void)
         "/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Monaco.ttf",
         "/System/Library/Fonts/Supplemental/Andale Mono.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-        "/usr/share/fonts/dejavu/DejaVuSansMono.ttf", NULL };
+        "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        "C:/Windows/Fonts/consola.ttf", "C:/Windows/Fonts/lucon.ttf", "C:/Windows/Fonts/cour.ttf", NULL };
     static const int extra[] = { 0x00B0, 0x00B5, 0x00D7, 0x2013, 0x2014, 0x2026 };   /* ° µ × – — … */
     int cps[95 + sizeof extra / sizeof *extra], n = 0;
     for (int c = 32; c < 127; c++) cps[n++] = c;

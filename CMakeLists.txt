@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.28)   # FetchContent EXCLUDE_FROM_ALL
 project(gcoder C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
-set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_C_EXTENSIONS ON)             # gnu11: M_PI and the POSIX calls on glibc and MinGW
 set(CMAKE_CXX_STANDARD 17)          # Clipper2 needs C++17; only src/clip.cpp is C++
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -45,6 +45,9 @@ FetchContent_Declare(Clipper2
     SOURCE_SUBDIR CPP)
 FetchContent_MakeAvailable(raylib libyaml miniz Clipper2)
 
+# Windows is built with MinGW-w64 (GCC); the Microsoft compiler is not supported.
+set(GCODER_WARNINGS -Wall -Wextra)
+
 file(GLOB CORE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.c)
 list(FILTER CORE_SOURCES EXCLUDE REGEX "/(main|viewer)\\.c$")
 list(APPEND CORE_SOURCES ${CMAKE_SOURCE_DIR}/src/clip.cpp)
@@ -53,11 +56,18 @@ add_library(gcoder_core STATIC ${CORE_SOURCES})
 target_include_directories(gcoder_core PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(gcoder_core PUBLIC yaml miniz)
 target_link_libraries(gcoder_core PRIVATE Clipper2)
-target_compile_options(gcoder_core PRIVATE -Wall -Wextra)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(gcoder_core PUBLIC m)
+endif()
+target_compile_options(gcoder_core PRIVATE ${GCODER_WARNINGS})
 
 add_executable(gcoder src/main.c src/viewer.c)
 target_link_libraries(gcoder PRIVATE gcoder_core raylib)
-target_compile_options(gcoder PRIVATE -Wall -Wextra)
+target_compile_options(gcoder PRIVATE ${GCODER_WARNINGS})
+if(MINGW)
+    # one self-contained gcoder.exe: no MinGW runtime DLLs to ship beside it
+    target_link_options(gcoder PRIVATE -static)
+endif()
 
 enable_testing()
 
@@ -69,7 +79,7 @@ function(gcoder_test name)
     add_executable(${name} ${srcs})
     target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/tests)
     target_link_libraries(${name} PRIVATE gcoder_core)
-    target_compile_options(${name} PRIVATE -Wall -Wextra)
+    target_compile_options(${name} PRIVATE ${GCODER_WARNINGS})
     target_compile_definitions(${name} PRIVATE TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
     add_test(NAME ${name} COMMAND ${name})
 endfunction()

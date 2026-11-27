@@ -12,7 +12,7 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
-#include <unistd.h>
+#include "tmpdir.h"
 
 #define TEST(name) static void name(void)
 
@@ -24,13 +24,13 @@ static int stub_viewer(const Job *job, const char *shot, double at)
     return 0;
 }
 
-typedef struct { char dir[64]; char conf[128]; char nc[128]; } Dir;
+typedef struct { char dir[TEST_DIR_MAX]; char conf[TEST_DIR_MAX + 16]; char nc[TEST_DIR_MAX + 16]; } Dir;
 
 /* Writes the mesh closed (job_run checks the target against its projected faces); frees it. */
 static void write_stl(Dir *d, const char *name, Mesh m)
 {
     shape_add_caps(&m);
-    char p[256];
+    char p[512];
     snprintf(p, sizeof p, "%s/%s.stl", d->dir, name);
     Error e = { { 0 } };
     CHECK(stl_write(p, &m, &e));
@@ -57,7 +57,7 @@ static void write_3mf(Dir *d, const char *name, Mesh *bodies, int n)
     sb_printf(&x, "</resources><build>");
     for (int b = 0; b < n; b++) sb_printf(&x, "<item objectid=\"%d\"/>", b + 1);
     sb_printf(&x, "</build></model>\n");
-    char p[256];
+    char p[512];
     snprintf(p, sizeof p, "%s/%s", d->dir, name);
     CHECK(mz_zip_add_mem_to_archive_file_in_place(p, "3D/3dmodel.model", x.data, x.len, NULL, 0, MZ_DEFAULT_COMPRESSION));
     sb_free(&x);
@@ -84,7 +84,7 @@ static Mesh named_plate(const char *name, double x0, double x1, double w, double
     return m;
 }
 
-static char made_dirs[32][64];
+static char made_dirs[64][TEST_DIR_MAX];
 static int made_count = 0;
 
 /* Removes every temporary directory make_dir created (they hold plain files only). */
@@ -94,7 +94,7 @@ static void cleanup_dirs(void)
         DIR *dp = opendir(made_dirs[i]);
         if (!dp) continue;
         struct dirent *e;
-        char p[512];
+        char p[800];
         while ((e = readdir(dp))) {
             if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
             snprintf(p, sizeof p, "%s/%s", made_dirs[i], e->d_name);
@@ -109,8 +109,7 @@ static void cleanup_dirs(void)
 static Dir make_dir(const char *extra_models, const char *tool)
 {
     Dir d;
-    snprintf(d.dir, sizeof d.dir, "/tmp/gcoder_cli_XXXXXX");
-    if (!mkdtemp(d.dir)) { perror("mkdtemp"); exit(2); }
+    test_tmpdir(d.dir, "gcoder_cli");
     snprintf(made_dirs[made_count++], sizeof made_dirs[0], "%s", d.dir);
     snprintf(d.conf, sizeof d.conf, "%s/conf.yml", d.dir);
     snprintf(d.nc, sizeof d.nc, "%s/conf.nc", d.dir);
@@ -123,14 +122,36 @@ static Dir make_dir(const char *extra_models, const char *tool)
 
 typedef struct { int code; char *out, *err; } Result;
 
+/* Reads everything written to f (opened "w+b") into a NUL-terminated string and closes f. */
+static char *slurp(FILE *f)
+{
+    long n = ftell(f);
+    if (n < 0) n = 0;
+    char *s = malloc((size_t)n + 1);
+    if (!s) abort();
+    rewind(f);
+    size_t got = fread(s, 1, (size_t)n, f);
+    s[got] = '\0';
+    fclose(f);
+    return s;
+}
+
 static Result run(char **argv, int argc)
 {
     Result r = { 0, NULL, NULL };
-    size_t so = 0, se = 0;
-    FILE *out = open_memstream(&r.out, &so), *errf = open_memstream(&r.err, &se);
+    static char dir[TEST_DIR_MAX];           /* holds the two capture files, reused by every run */
+    if (!dir[0]) {
+        test_tmpdir(dir, "gcoder_cli_out");
+        snprintf(made_dirs[made_count++], sizeof made_dirs[0], "%s", dir);
+    }
+    char po[TEST_DIR_MAX + 16], pe[TEST_DIR_MAX + 16];
+    snprintf(po, sizeof po, "%s/out.txt", dir);
+    snprintf(pe, sizeof pe, "%s/err.txt", dir);
+    FILE *out = fopen(po, "w+b"), *errf = fopen(pe, "w+b");
+    if (!out || !errf) { perror("capture"); exit(2); }
     r.code = cli_main(argc, argv, out, errf, stub_viewer);
-    fclose(out);
-    fclose(errf);
+    r.out = slurp(out);
+    r.err = slurp(errf);
     return r;
 }
 
@@ -157,7 +178,7 @@ TEST(writes_gcode_and_summary)
         CHECK(strcmp(tail, "M2\n") == 0);
         fclose(f);
     }
-    char tmp[160];
+    char tmp[400];
     snprintf(tmp, sizeof tmp, "%s.tmp", d.nc);
     CHECK(!exists(tmp));
     CHECK_CONTAINS(r.out, "drill");
@@ -390,7 +411,7 @@ TEST(unwritable_output_is_error_and_leaves_nothing)
     CHECK(r.code == 1);
     CHECK_CONTAINS(r.err, "error: ");
     CHECK(strstr(r.out, "Wrote") == NULL);
-    char p[160];
+    char p[400];
     snprintf(p, sizeof p, "%s/nodir", d.dir);
     CHECK(!exists(p));
     result_free(&r);
@@ -622,7 +643,7 @@ TEST(config_error_removes_the_default_output)
 TEST(config_error_never_removes_the_config)
 {
     Dir d = make_dir("", "2");
-    char conf[160];
+    char conf[400];
     snprintf(conf, sizeof conf, "%s/job.nc", d.dir);    /* its default output is itself */
     FILE *f = fopen(conf, "w");
     fputs("models: {stock: stock.stl, target: target.stl}\ntool: {diameter: 2}\n", f);
@@ -641,9 +662,9 @@ TEST(write_failure_removes_the_stale_output)
     write_stl(&d, "stock", plate());
     write_stl(&d, "target", plate_hole(4));
     write_stale(d.nc);
-    char tmp[160];
+    char tmp[400];
     snprintf(tmp, sizeof tmp, "%s.tmp", d.nc);
-    CHECK(mkdir(tmp, 0700) == 0);          /* <output>.tmp cannot be opened as a file */
+    CHECK(test_mkdir(tmp) == 0);          /* <output>.tmp cannot be opened as a file */
     char *argv[] = { "gcoder", d.conf };
     Result r = run(argv, 2);
     CHECK(r.code == 1);
@@ -662,7 +683,7 @@ TEST(output_over_a_model_is_refused)
     char *argv[] = { "gcoder", d.conf };
     Result r = run(argv, 2);
     CHECK(r.code == 1);
-    char p[160];
+    char p[400];
     snprintf(p, sizeof p, "%s/stock.stl", d.dir);
     CHECK(exists(p));
     result_free(&r);
@@ -673,7 +694,7 @@ TEST(open_target_is_named)
     Dir d = make_dir("", "2");
     write_stl(&d, "stock", plate());
     Mesh target = plate_hole(4);           /* walls only, written as they are */
-    char p[256];
+    char p[512];
     snprintf(p, sizeof p, "%s/target.stl", d.dir);
     Error e = { { 0 } };
     CHECK(stl_write(p, &target, &e));

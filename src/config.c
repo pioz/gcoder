@@ -1,13 +1,14 @@
 #include "config.h"
+#include "platform.h"
 
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <yaml.h>
+
+#define CONFIG_PATH_MAX 4096
 
 typedef struct {
     yaml_document_t *doc;
@@ -135,8 +136,11 @@ static bool get_enum(Ctx *c, yaml_node_t *map, const char *sect, const char *key
 
 static void resolve_path(const Ctx *c, const char *p, char *out, size_t sz)
 {
-    if (p[0] == '/') snprintf(out, sz, "%s", p);
-    else snprintf(out, sz, "%s/%s", c->conf_dir, p);
+    char norm[1024];
+    snprintf(norm, sizeof norm, "%s", p);
+    path_normalize(norm);
+    if (path_is_absolute(norm)) snprintf(out, sz, "%s", norm);
+    else snprintf(out, sz, "%s/%s", c->conf_dir, norm);
 }
 
 static bool load_models(Ctx *c, yaml_node_t *root, Config *cfg)
@@ -281,6 +285,7 @@ static bool load_cut(Ctx *c, yaml_node_t *root, Config *cfg, bool *has_residue)
 void config_default_output(const char *path, char *out, size_t sz)
 {
     snprintf(out, sz, "%s", path);
+    path_normalize(out);
     char *slash = strrchr(out, '/');
     char *dot = strrchr(out, '.');
     if (dot && (!slash || dot > slash + 1)) *dot = '\0';
@@ -317,9 +322,7 @@ static bool load_document(Ctx *c, const char *path, Config *cfg)
 
 bool config_same_file(const char *a, const char *b)
 {
-    if (strcmp(a, b) == 0) return true;
-    struct stat sa, sb;
-    return stat(a, &sa) == 0 && stat(b, &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+    return path_same_file(a, b);
 }
 
 /* The program is written over the output and the output is removed when a job fails: it must not be
@@ -359,14 +362,16 @@ bool config_load(const char *path, Config *out, Error *err)
     if (!f) return fail(err, "config: cannot open %s: %s", path, strerror(errno));
 
     /* Directory of the config file, made absolute so later chdir calls do not matter. */
-    char abs[PATH_MAX];
-    if (path[0] == '/') snprintf(abs, sizeof abs, "%s", path);
+    char abs[CONFIG_PATH_MAX], given[CONFIG_PATH_MAX / 2];
+    snprintf(given, sizeof given, "%s", path);
+    path_normalize(given);
+    if (path_is_absolute(given)) snprintf(abs, sizeof abs, "%s", given);
     else {
-        char cwd[PATH_MAX];
-        if (!getcwd(cwd, sizeof cwd)) { fclose(f); return fail(err, "config: cannot get working directory"); }
-        snprintf(abs, sizeof abs, "%s/%s", cwd, path);
+        char cwd[CONFIG_PATH_MAX / 2];
+        if (!path_cwd(cwd, sizeof cwd)) { fclose(f); return fail(err, "config: cannot get working directory"); }
+        snprintf(abs, sizeof abs, "%s/%s", cwd, given);
     }
-    char dir[PATH_MAX];
+    char dir[CONFIG_PATH_MAX];
     snprintf(dir, sizeof dir, "%s", abs);
     char *slash = strrchr(dir, '/');
     if (slash && slash != dir) *slash = '\0';

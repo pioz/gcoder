@@ -6,7 +6,8 @@ carbon plates (1.5 to 3 mm) on a hobby CNC, modelled in Fusion 360. There is no 
 involved: gcoder works out the toolpaths itself, and `--view` replays the program in a 3D player
 that removes material as the tool goes, so you can inspect a cut before the cutter touches a part.
 
-It is a command-line tool written in C. macOS is the reference platform.
+It is a command-line tool written in C. macOS is the reference platform; Linux and Windows
+(MinGW-w64) are built and tested automatically but have seen no real use yet.
 
 **Safety.** Carbon fibre dust is hazardous to breathe and abrasive to your machine. Use dust
 extraction and a respirator, and keep the dust out of linear rails and screws.
@@ -42,6 +43,39 @@ Without `--install` the program is `build/gcoder`. Installing to `/usr/local` (t
 prefix) needs `sudo`. The install copies just the `gcoder` executable, not the dependencies. If you update from an
 older checkout, configure again in a clean build directory (`rm -rf build`): a build directory
 configured before this behaviour also installs the dependencies' libraries and headers.
+
+### Linux
+
+Install the development packages raylib needs for its window first. On Debian or Ubuntu:
+
+```sh
+sudo apt-get install build-essential cmake libx11-dev libxrandr-dev libxinerama-dev \
+    libxcursor-dev libxi-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev
+```
+
+Then build as above.
+
+### Windows
+
+gcoder builds natively with MinGW-w64 (GCC); WSL is not needed. The Microsoft compiler (MSVC) is
+not supported.
+
+1. Install [MSYS2](https://www.msys2.org) and open its **UCRT64** terminal (not the plain
+   "MSYS" one).
+2. Install the tools:
+   ```sh
+   pacman -S --needed git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+   ```
+3. Build in that terminal, from the folder of the sources:
+   ```sh
+   cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+   cmake --build build
+   ctest --test-dir build --output-on-failure     # optional
+   ```
+
+The result is `build/gcoder.exe`, a single self-contained program: copy it anywhere and run it
+from any terminal (PowerShell, cmd), for example `gcoder.exe C:\jobs\plate\conf.yml --view`.
+Paths may be written with `\` or `/`, in the config file too.
 
 ## Quick start
 

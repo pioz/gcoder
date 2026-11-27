@@ -74,3 +74,16 @@ double print_mm(double v)
 {
     return v < 0 && v > -0.0005 ? 0.0 : v;
 }
+
+bool glob_match(const char *pattern, const char *s)
+{
+    const char *star = NULL, *resume = NULL;   /* the last '*' and where its run currently ends */
+    while (*s) {
+        if (*pattern == '*') { star = pattern++; resume = s; }
+        else if (*pattern == '?' || *pattern == *s) { pattern++; s++; }
+        else if (star) { pattern = star + 1; s = ++resume; }
+        else return false;
+    }
+    while (*pattern == '*') pattern++;
+    return *pattern == '\0';
+}

@@ -4,15 +4,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+#include "tmpdir.h"
 
 #define TEST(name) static void name(void)
 
 /* Writes yaml to <fresh tmp dir>/conf.yml and returns the dir in dir, the path in path. */
 static void write_conf(const char *yaml, char *dir, size_t dsz, char *path, size_t psz)
 {
-    snprintf(dir, dsz, "/tmp/gcoder_test_XXXXXX");
-    if (!mkdtemp(dir)) { perror("mkdtemp"); exit(2); }
+    if (dsz < TEST_DIR_MAX) { fprintf(stderr, "dir buffer too small\n"); exit(2); }
+    test_tmpdir(dir, "gcoder_test");
     snprintf(path, psz, "%s/conf.yml", dir);
     FILE *f = fopen(path, "w");
     if (!f) { perror("fopen"); exit(2); }
@@ -30,7 +30,7 @@ static bool load(const char *yaml, Config *c, Error *e, char *dir, size_t dsz)
 
 TEST(minimal_config_gets_defaults)
 {
-    Config c; Error e; char dir[64];
+    Config c; Error e; char dir[TEST_DIR_MAX];
     CHECK(load("models: {stock: a.stl, target: b.stl}\ntool: {diameter: 2.0}\n", &c, &e, dir, sizeof dir));
     CHECK_NEAR(c.depth_per_pass, 0.5, 1e-12);
     CHECK_NEAR(c.max_residue, 0.5, 1e-12);
@@ -47,7 +47,7 @@ TEST(minimal_config_gets_defaults)
 
 TEST(stl_paths_resolve_relative_to_config_file)
 {
-    Config c; Error e; char dir[64], want[1100];
+    Config c; Error e; char dir[TEST_DIR_MAX], want[1100];
     CHECK(chdir("/") == 0);
     CHECK(load("models: {stock: a.stl, target: b.stl}\ntool: {diameter: 2}\n", &c, &e, dir, sizeof dir));
     snprintf(want, sizeof want, "%s/a.stl", dir);
@@ -59,7 +59,7 @@ TEST(stl_paths_resolve_relative_to_config_file)
 
 TEST(container_file_keeps_names)
 {
-    Config c; Error e; char dir[64], want[1100];
+    Config c; Error e; char dir[TEST_DIR_MAX], want[1100];
     CHECK(load("models: {file: p.3mf, stock: grezzo, target: final, fixtures: [ingombro]}\n"
                "tool: {diameter: 2}\n", &c, &e, dir, sizeof dir));
     snprintf(want, sizeof want, "%s/p.3mf", dir);
@@ -72,7 +72,7 @@ TEST(container_file_keeps_names)
 
 TEST(fixtures_accepts_single_scalar)
 {
-    Config c; Error e; char dir[64];
+    Config c; Error e; char dir[TEST_DIR_MAX];
     CHECK(load("models: {file: p.3mf, stock: g, target: f, fixtures: ingombro}\ntool: {diameter: 2}\n",
                &c, &e, dir, sizeof dir));
     CHECK(c.fixture_count == 1);
@@ -80,7 +80,7 @@ TEST(fixtures_accepts_single_scalar)
 
 TEST(unknown_key_is_error)
 {
-    Config c; Error e; char dir[64];
+    Config c; Error e; char dir[TEST_DIR_MAX];
     CHECK(!load("models: {stock: a.stl, target: b.stl}\ntool: {diameter: 2}\ncut: {depth_pass: 1}\n",
                 &c, &e, dir, sizeof dir));
     CHECK_CONTAINS(e.msg, "cut.depth_pass");
@@ -88,14 +88,14 @@ TEST(unknown_key_is_error)
 
 TEST(missing_tool_diameter_is_error)
 {
-    Config c; Error e; char dir[64];
+    Config c; Error e; char dir[TEST_DIR_MAX];
     CHECK(!load("models: {stock: a.stl, target: b.stl}\n", &c, &e, dir, sizeof dir));
     CHECK_CONTAINS(e.msg, "tool.diameter");
 }
 
 TEST(full_config_parses_every_key)
 {
-    Config c; Error e; char dir[64];
+    Config c; Error e; char dir[TEST_DIR_MAX];
     CHECK(load("models: {stock: a.stl, target: b.stl, units: in, up_axis: y}\n"
                "origin: {offset: [1.5, -2], z_zero: stock_bottom}\n"
                "tool: {diameter: 3, flute_length: 10}\n"
@@ -129,7 +129,7 @@ TEST(invalid_values_are_errors)
         { "", "2", "stepover: 0", "", "cut.stepover" },
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
-        char yaml[512]; Config c; Error e; char dir[64];
+        char yaml[512]; Config c; Error e; char dir[TEST_DIR_MAX];
         snprintf(yaml, sizeof yaml, base, cases[i].units, cases[i].diam, cases[i].cut, cases[i].origin);
         CHECK(!load(yaml, &c, &e, dir, sizeof dir));
         CHECK_CONTAINS(e.msg, cases[i].key);
@@ -141,7 +141,7 @@ TEST(too_many_fixtures_is_error)
     char yaml[1024] = "models: {file: p.3mf, stock: g, target: f, fixtures: [";
     for (int i = 0; i < 17; i++) { char b[16]; snprintf(b, sizeof b, "%sf%d", i ? "," : "", i); strcat(yaml, b); }
     strcat(yaml, "]}\ntool: {diameter: 2}\n");
-    Config c; Error e; char dir[64];
+    Config c; Error e; char dir[TEST_DIR_MAX];
     CHECK(!load(yaml, &c, &e, dir, sizeof dir));
     CHECK_CONTAINS(e.msg, "models.fixtures");
 }
@@ -155,7 +155,7 @@ TEST(missing_file_is_error)
 
 TEST(duplicate_key_is_error)
 {
-    Config c; Error e; char dir[64];
+    Config c; Error e; char dir[TEST_DIR_MAX];
     CHECK(!load("models: {stock: a.stl, target: b.stl}\ntool: {diameter: 2, diameter: 6}\n", &c, &e, dir, sizeof dir));
     CHECK_CONTAINS(e.msg, "duplicate key 'tool.diameter'");
     CHECK(!load("models: {stock: a.stl, target: b.stl}\ntool: {diameter: 2}\ntool: {diameter: 6}\n", &c, &e, dir,
@@ -168,7 +168,7 @@ TEST(duplicate_key_is_error)
 
 TEST(output_over_an_input_is_error)
 {
-    Config c; Error e; char dir[64];
+    Config c; Error e; char dir[TEST_DIR_MAX];
     CHECK(!load("models: {stock: stock.stl, target: b.stl}\ntool: {diameter: 2}\noutput: stock.stl\n", &c, &e, dir,
                 sizeof dir));
     CHECK_CONTAINS(e.msg, "'output'");
@@ -200,7 +200,7 @@ TEST(output_over_an_input_is_error)
    the real default. */
 TEST(example_config_shows_the_defaults)
 {
-    Config ex, min; Error e; char dir[64];
+    Config ex, min; Error e; char dir[TEST_DIR_MAX];
     memset(&e, 0, sizeof e);
     CHECK(config_load(TEST_DATA_DIR "/../../conf.yml.example", &ex, &e));
     CHECK(load("models: {file: part.3mf, stock: stock, target: target}\ntool: {diameter: 2.0}\n",
