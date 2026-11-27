@@ -1,0 +1,258 @@
+#include "features.h"
+
+#include <math.h>
+#include <string.h>
+
+typedef struct { double cx, cy, r; } Circle;
+typedef struct { Circle *items; int count, cap; } CircleList;
+
+/* A feature while it is still growing downwards. */
+typedef struct {
+    Feature f;
+    bool is_circle;
+    int last_layer;
+    bool matched;                 /* extended by a region of the layer being processed */
+} Work;
+typedef struct { Work *items; int count, cap; } WorkList;
+
+/* A region found in one layer, before it is matched with the layer above. */
+typedef struct {
+    Shape region;
+    bool is_circle;
+    Circle circle;
+} Candidate;
+typedef struct { Candidate *items; int count, cap; } CandidateList;
+
+const char *feature_kind_name(FeatureKind k)
+{
+    switch (k) {
+    case FEAT_DRILL: return "drill";
+    case FEAT_BORE: return "bore";
+    case FEAT_CONTOUR: return "contour";
+    case FEAT_POCKET: return "pocket";
+    }
+    return "?";
+}
+
+void features_free(FeatureList *f)
+{
+    for (int i = 0; i < f->count; i++) {
+        shape_free(&f->items[i].region);
+        shape_free(&f->items[i].keepout);
+    }
+    free(f->items);
+    memset(f, 0, sizeof *f);
+}
+
+/* Distance below which a vertex counts as lying on the chord between its neighbours. The sections
+   of a triangulated wall cross the quads' diagonals, which adds a vertex at mid chord that is not on
+   the circle; Clipper's 1e-5 mm grid moves such a vertex by up to about 7e-6. */
+#define COLLINEAR_EPS 1.5e-5
+
+/* Fits a circle to a ring ignoring the vertices that sit on the chord between their neighbours. */
+static bool fit_ring_circle(const Ring *r, double tol, Circle *c)
+{
+    Ring kept = { malloc((size_t)r->n * 2 * sizeof(double)), 0 };
+    if (!kept.xy) abort();
+    for (int i = 0; i < r->n; i++) {
+        const double *p = &r->xy[2 * ((i + r->n - 1) % r->n)], *q = &r->xy[2 * i], *s = &r->xy[2 * ((i + 1) % r->n)];
+        double len = hypot(s[0] - p[0], s[1] - p[1]);
+        double off = len > 0 ? fabs((s[0] - p[0]) * (q[1] - p[1]) - (s[1] - p[1]) * (q[0] - p[0])) / len : 0;
+        if (off <= COLLINEAR_EPS) continue;
+        kept.xy[2 * kept.n] = q[0];
+        kept.xy[2 * kept.n + 1] = q[1];
+        kept.n++;
+    }
+    bool ok = ring_fit_circle(&kept, tol, &c->cx, &c->cy, &c->r);
+    free(kept.xy);
+    return ok;
+}
+
+/* The circles among the hole rings of a layer's target section. */
+static void find_circles(const Shape *target, double tol, CircleList *out)
+{
+    for (int i = 0; i < target->count; i++) {
+        const Ring *r = &target->items[i];
+        Circle c;
+        if (ring_area(r) < 0 && fit_ring_circle(r, tol, &c)) LIST_PUSH(out, c);
+    }
+}
+
+/* True when the piece's outer ring lies inside the circle grown by tol (a disc is convex, so the
+   vertices decide). */
+static bool piece_in_circle(const Shape *piece, const Circle *c, double tol)
+{
+    if (piece->count == 0) return false;
+    const Ring *r = &piece->items[0];
+    for (int i = 0; i < r->n; i++)
+        if (hypot(r->xy[2 * i] - c->cx, r->xy[2 * i + 1] - c->cy) > c->r + tol) return false;
+    return true;
+}
+
+/* True when a and b differ by nothing thicker than tol (the opening radius is tol / 2). */
+static bool same_region(const Shape *a, const Shape *b, double tol)
+{
+    Shape d, o;
+    bool same = true;
+    for (int k = 0; k < 2 && same; k++) {
+        if (k == 0) shape_difference(a, b, &d); else shape_difference(b, a, &d);
+        shape_open(&d, tol / 2, &o);
+        same = shape_is_empty(&o);
+        shape_free(&d);
+        shape_free(&o);
+    }
+    return same;
+}
+
+static void candidates_free(CandidateList *l)
+{
+    for (int i = 0; i < l->count; i++) shape_free(&l->items[i].region);
+    free(l->items);
+    memset(l, 0, sizeof *l);
+}
+
+/* Splits a layer's removal into candidates: one per target circle that holds pieces, one per other piece. */
+static void layer_candidates(const Layer *L, double tol, CandidateList *out)
+{
+    ShapeList pieces;
+    shape_split(&L->removal, &pieces);
+    CircleList circles = { 0 };
+    find_circles(&L->target, tol, &circles);
+    int first_circle = out->count;
+    for (int c = 0; c < circles.count; c++) {
+        Candidate cand = { { 0 }, true, circles.items[c] };
+        LIST_PUSH(out, cand);
+    }
+    for (int i = 0; i < pieces.count; i++) {
+        int home = -1;
+        for (int c = 0; c < circles.count && home < 0; c++)
+            if (piece_in_circle(&pieces.items[i], &circles.items[c], tol)) home = first_circle + c;
+        if (home < 0) {
+            Candidate cand = { { 0 }, false, { 0, 0, 0 } };
+            shape_copy(&pieces.items[i], &cand.region);
+            LIST_PUSH(out, cand);
+        } else {
+            Shape u;
+            shape_union(&out->items[home].region, &pieces.items[i], &u);
+            shape_free(&out->items[home].region);
+            out->items[home].region = u;
+        }
+    }
+    /* Circles that received no piece are not removal: drop them. */
+    int w = first_circle;
+    for (int i = first_circle; i < out->count; i++) {
+        if (out->items[i].is_circle && shape_is_empty(&out->items[i].region)) { shape_free(&out->items[i].region); continue; }
+        out->items[w++] = out->items[i];
+    }
+    out->count = w;
+    shapelist_free(&pieces);
+    free(circles.items);
+}
+
+static bool reaches_outside(const Shape *region, const Shape *stock, double tol)
+{
+    Shape grown, filled, rest;
+    shape_offset(region, 2 * tol, &grown);
+    shape_fill_holes(stock, &filled);
+    shape_difference(&grown, &filled, &rest);
+    bool outer = shape_area(&rest) > 1e-6;
+    shape_free(&grown); shape_free(&filled); shape_free(&rest);
+    return outer;
+}
+
+bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Error *err)
+{
+    memset(out, 0, sizeof *out);
+    double tol = cfg->tolerance;
+    WorkList work = { 0 };
+    int *top_layer = NULL;        /* parallel to work: layer where each feature starts */
+    int top_cap = 0;
+
+    for (int i = 0; i < layers->count; i++) {
+        const Layer *L = &layers->items[i];
+        CandidateList cands = { 0 };
+        layer_candidates(L, tol, &cands);
+        for (int c = 0; c < work.count; c++) work.items[c].matched = false;
+        for (int k = 0; k < cands.count; k++) {
+            Candidate *cd = &cands.items[k];
+            Work *hit = NULL;
+            for (int w = 0; w < work.count && !hit; w++) {
+                Work *x = &work.items[w];
+                if (x->matched || x->last_layer != i - 1 || x->is_circle != cd->is_circle) continue;
+                if (same_region(&x->f.region, &cd->region, tol)) hit = x;
+            }
+            if (hit) {
+                shape_free(&hit->f.region);
+                shape_free(&hit->f.keepout);
+                hit->f.region = cd->region;
+                shape_copy(&L->keepout, &hit->f.keepout);
+                hit->f.z_bottom = L->z_bottom;
+                hit->last_layer = i;
+                hit->matched = true;
+            } else {
+                Work nw;
+                memset(&nw, 0, sizeof nw);
+                nw.f.region = cd->region;
+                shape_copy(&L->keepout, &nw.f.keepout);
+                nw.f.z_top = L->z_top;
+                nw.f.z_bottom = L->z_bottom;
+                nw.is_circle = cd->is_circle;
+                nw.last_layer = i;
+                nw.matched = true;
+                if (cd->is_circle) { nw.f.cx = cd->circle.cx; nw.f.cy = cd->circle.cy; nw.f.diameter = 2 * cd->circle.r; }
+                if (work.count == top_cap) {
+                    top_cap = top_cap ? top_cap * 2 : 8;
+                    top_layer = realloc(top_layer, (size_t)top_cap * sizeof *top_layer);
+                    if (!top_layer) abort();
+                }
+                top_layer[work.count] = i;
+                LIST_PUSH(&work, nw);
+            }
+            memset(&cd->region, 0, sizeof cd->region);   /* ownership moved */
+        }
+        candidates_free(&cands);
+    }
+
+    bool ok = true;
+    for (int w = 0; w < work.count && ok; w++) {
+        Work *x = &work.items[w];
+        Feature *f = &x->f;
+        f->through = fabs(f->z_bottom - layers->stock_bottom) <= tol;
+        if (!x->is_circle) {
+            double c[2];
+            shape_centroid(&f->region, c);
+            f->cx = c[0]; f->cy = c[1];
+        }
+        f->outer = reaches_outside(&f->region, &layers->items[top_layer[w]].stock, tol);
+        double tool = cfg->tool_diameter;
+        if (x->is_circle) {
+            double d = f->diameter;
+            /* Pecking cuts a hole of the tool's diameter: only a drill when that is within the
+               finishing precision of the modelled wall (2 x radial precision on the diameter). */
+            if (fabs(d - tool) <= 2 * FINISH_PRECISION) f->kind = FEAT_DRILL;
+            else if (d < tool - 2 * FINISH_PRECISION)
+                ok = fail(err, "hole at (%.3f, %.3f) has diameter %.4g, smaller than the %.4g-mm tool", f->cx, f->cy, d, tool);
+            else if (f->through || d <= 2 * tool) f->kind = FEAT_BORE;
+            else f->kind = FEAT_POCKET;
+        } else {
+            f->kind = f->through ? FEAT_CONTOUR : FEAT_POCKET;
+        }
+        if (!ok) break;
+        double reach = f->through ? f->z_bottom - cfg->through_extra : f->z_bottom;
+        double depth = layers->stock_top - reach;
+        if (depth > cfg->flute_length)
+            ok = fail(err, "%s at (%.3f, %.3f) needs %.4g mm of cutting depth, more than the %.4g-mm flute length",
+                      feature_kind_name(f->kind), f->cx, f->cy, depth, cfg->flute_length);
+    }
+    if (ok) {
+        for (int w = 0; w < work.count; w++) LIST_PUSH(out, work.items[w].f);
+    } else {
+        for (int w = 0; w < work.count; w++) {
+            shape_free(&work.items[w].f.region);
+            shape_free(&work.items[w].f.keepout);
+        }
+    }
+    free(work.items);
+    free(top_layer);
+    return ok;
+}

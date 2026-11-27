@@ -1,0 +1,5 @@
+build/
+*.nc
+.superpowers/
+.DS_Store
+.cache/

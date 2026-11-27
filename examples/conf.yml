@@ -1,0 +1,46 @@
+# Example job: an 80 x 50 x 3 mm plate with a 10 mm bore, a 2 mm hole, a slot open to the edge
+# and a trimmed corner. A clamp sits on the stock beside the part.
+# Run it with:  gcoder examples/conf.yml          (add --view to watch the cut)
+# Every key except models.stock, models.target and tool.diameter is optional; the values shown
+# for the optional keys are the defaults unless a comment says otherwise.
+# Paths are resolved relative to this file, not to where you run gcoder.
+
+models:
+  # With a 3MF exported from Fusion 360 name the file and then the bodies by name
+  # (`gcoder inspect file.3mf` lists them):
+  #   file: part.3mf
+  #   stock: Stock           # a body name; * and ? patterns match several bodies
+  #   target: Finished
+  #   fixtures: [Clamp*]
+  # Here the three bodies are STL files instead, so stock, target and fixtures are paths:
+  stock: stock.stl         # the raw material, as it sits on the machine
+  target: target.stl       # the finished part, in the same place inside the stock
+  fixtures: [clamp.stl]    # optional: anything the tool must keep clear of (clamps, screws)
+  # units: mm              # mm | cm | m | in; used for STL files and for the 3MF-less case
+  # up_axis: z             # z | y; use y when the model was exported with Y up
+
+# origin:
+#   offset: [0, 0]         # model X/Y of the machine's X0 Y0; the model origin when [0, 0]
+#   z_zero: model          # model | stock_top | stock_bottom: where Z0 is
+
+tool:
+  diameter: 2              # mm, required: flat end mill
+  flute_length: 8          # mm of usable cutting depth (default 8); deeper features are rejected
+
+# machine:
+#   spindle_rpm: 10000
+#   feed_xy: 300           # mm/min, sideways cutting
+#   feed_z: 100            # mm/min, plunging
+#   rapid_rate: 1500       # mm/min, used only for the time estimate (G0 runs at the machine's rate)
+
+# cut:
+#   depth_per_pass: 0.5    # mm removed per pass
+#   through_extra: 0.3     # mm cut below the stock bottom on through features
+#   stepover: 0.4          # pocket stepover as a fraction of the tool diameter, in (0, 1]
+#   direction: climb       # climb | conventional
+#   safe_clearance: 5      # mm above the tallest of stock and fixtures for travel moves
+#   fixture_clearance: 1   # mm of free space required between tool and fixtures
+#   tolerance: 0.05        # mm: geometry thinner than this is ignored; also the thinnest layer cut
+#   max_residue: 0.5       # mm of leftover material tolerated (default: tool diameter / 4)
+
+output: plate.nc           # default: this file's name with .nc

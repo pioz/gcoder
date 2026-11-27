@@ -1,0 +1,8 @@
+models:
+  stock: stock.stl
+  target: target.stl
+  fixtures: [clamp_on_bore.stl]
+tool:
+  diameter: 2
+  flute_length: 8
+output: collision.nc

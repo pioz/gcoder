@@ -1,0 +1,326 @@
+#include "test.h"
+#include "layers.h"
+#include "shapes.h"
+
+#include <stdlib.h>
+
+#define TEST(name) static void name(void)
+
+static Config make_cfg(void)
+{
+    Config c;
+    memset(&c, 0, sizeof c);
+    c.tool_diameter = 3;
+    c.tolerance = 0.05;
+    return c;
+}
+
+static double polygon_area(int segs, double d) { return 0.5 * segs * (d / 2) * (d / 2) * sin(2 * 3.14159265358979323846 / segs); }
+
+static Mesh plate_with_hole(double x, double y, double d, int segs)
+{
+    double hole[1][3] = { { x, y, d } };
+    return shape_plate(60, 30, 3, hole, 1, segs);
+}
+
+/* A clockwise (hole) rectangle wall from z0 to z1. */
+static void add_pocket(Mesh *m, double x0, double y0, double x1, double y1, double z0, double z1)
+{
+    Loop l = loop_rect(x0, y0, x1, y1);
+    for (int a = 0, b = l.n - 1; a < b; a++, b--)
+        for (int k = 0; k < 2; k++) { double t = l.xy[2 * a + k]; l.xy[2 * a + k] = l.xy[2 * b + k]; l.xy[2 * b + k] = t; }
+    shape_add_walls(m, l, z0, z1);
+    loop_free(&l);
+}
+
+static Mesh empty_mesh(void) { Mesh m; memset(&m, 0, sizeof m); return m; }
+
+TEST(new_hole_gives_one_layer_one_region)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = plate_with_hole(20, 15, 3, 32);
+    Config cfg = make_cfg();
+    Layers l; Error err;
+    CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK(l.count == 1);
+    if (l.count == 1) {
+        CHECK_NEAR(l.items[0].z_top, 3, 1e-12);
+        CHECK_NEAR(l.items[0].z_bottom, 0, 1e-12);
+        /* opening rounds the region's corners, hence the loose bound */
+        CHECK_NEAR(shape_area(&l.items[0].removal), polygon_area(32, 3), 0.01);
+    }
+    CHECK_NEAR(l.stock_top, 3, 1e-12);
+    CHECK_NEAR(l.stock_bottom, 0, 1e-12);
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(blind_pocket_gives_two_layers)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
+    add_pocket(&target, 20, 10, 30, 16, 2, 3);
+    Config cfg = make_cfg();
+    Layers l; Error err;
+    CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK(l.count == 2);
+    if (l.count == 2) {
+        CHECK_NEAR(l.items[0].z_top, 3, 1e-12); CHECK_NEAR(l.items[0].z_bottom, 2, 1e-12);
+        CHECK_NEAR(l.items[1].z_top, 2, 1e-12); CHECK_NEAR(l.items[1].z_bottom, 0, 1e-12);
+        CHECK_NEAR(shape_area(&l.items[0].removal), 60, 0.01);
+        CHECK(shape_is_empty(&l.items[1].removal));
+    }
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(different_tessellation_is_not_removal)
+{
+    Mesh stock = plate_with_hole(20, 15, 3, 32), target = plate_with_hole(20, 15, 3, 64);
+    Config cfg = make_cfg();
+    Layers l; Error err;
+    CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
+    for (int i = 0; i < l.count; i++) CHECK(shape_is_empty(&l.items[i].removal));
+    CHECK(l.count == 1);
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(negative_coordinates)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = plate_with_hole(20, 15, 3, 32);
+    shape_translate(&stock, -30, -15, 0); shape_translate(&target, -30, -15, 0);
+    Config cfg = make_cfg();
+    Layers l; Error err;
+    CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK(l.count == 1);
+    if (l.count == 1) {
+        double c[2];
+        shape_centroid(&l.items[0].removal, c);
+        CHECK_NEAR(c[0], -10, 1e-3); CHECK_NEAR(c[1], 0, 1e-3);
+    }
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(sloped_target_is_not_25d)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
+    int base = target.nv;
+    target.v = realloc(target.v, (size_t)(base + 3) * sizeof *target.v);
+    target.t = realloc(target.t, (size_t)(target.nt + 1) * sizeof *target.t);
+    double sloped[3][3] = { { 10, 10, 0 }, { 20, 10, 0 }, { 10, 20, 3 } };
+    memcpy(target.v + base, sloped, sizeof sloped);
+    int t[3] = { base, base + 1, base + 2 };
+    memcpy(target.t[target.nt++], t, sizeof t);
+    target.nv += 3;
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK_CONTAINS(err.msg, "target is not 2.5D");
+    CHECK_CONTAINS(err.msg, "sloped face near");
+    CHECK(l.count == 0);
+    mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(target_outside_stock_is_error)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(70, 30, 3, NULL, 0, 0);
+    Config cfg = make_cfg();
+    Layers l; Error err;
+    CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK_CONTAINS(err.msg, "target has material outside the stock near (");
+    CHECK(l.count == 0);
+    mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(undercut_target_is_error)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = empty_mesh();
+    Loop small = loop_rect(10, 10, 20, 20), big = loop_rect(0, 0, 60, 30);
+    shape_add_walls(&target, small, 0, 1);
+    shape_add_walls(&target, big, 1, 3);
+    loop_free(&small); loop_free(&big);
+    Config cfg = make_cfg();
+    Layers l; Error err;
+    CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK_CONTAINS(err.msg, "undercut: target is not reachable from above near (");
+    mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(undercut_stock_is_error)
+{
+    Mesh target = empty_mesh(), stock = empty_mesh();
+    Loop inner = loop_rect(10, 10, 20, 20);
+    shape_add_walls(&target, inner, 0, 3);
+    loop_free(&inner);
+    Loop small = loop_rect(10, 10, 20, 20), big = loop_rect(0, 0, 60, 30);
+    shape_add_walls(&stock, small, 0, 1);
+    shape_add_walls(&stock, big, 1, 3);
+    loop_free(&small); loop_free(&big);
+    Config cfg = make_cfg();
+    Layers l; Error err;
+    CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK_CONTAINS(err.msg, "undercut: stock is not reachable from above near (");
+    mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(open_section_is_error)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
+    /* Drop the two triangles of the last wall: the target section has a gap. */
+    target.nt -= 2;
+    Config cfg = make_cfg();
+    Layers l; Error err;
+    CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK_CONTAINS(err.msg, "target section is not closed near (");
+    mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(keepout_accumulates_from_above)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
+    add_pocket(&target, 20, 10, 30, 16, 2, 3);
+    Config cfg = make_cfg();
+    Layers l; Error err;
+    CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK(l.count == 2);
+    if (l.count == 2) {
+        Shape u;
+        shape_union(&l.items[0].target, &l.items[1].target, &u);
+        CHECK_NEAR(shape_area(&l.items[0].keepout), 1800 - 60, 0.01);
+        CHECK_NEAR(shape_area(&l.items[1].keepout), shape_area(&u), 1e-6);
+        CHECK_NEAR(shape_area(&l.items[1].keepout), 1800, 1e-6);
+        shape_free(&u);
+    }
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(float_noise_sliver_is_not_a_sloped_face)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
+    /* a degenerate triangle along a wall's top edge whose third vertex float noise moved by 1e-5 mm:
+       its normal points 45 degrees up, but it has no extent */
+    int base = target.nv;
+    target.v = realloc(target.v, (size_t)(base + 3) * sizeof *target.v);
+    target.t = realloc(target.t, (size_t)(target.nt + 1) * sizeof *target.t);
+    double sliver[3][3] = { { 10, 0, 3 }, { 20, 0, 3 }, { 15, 1e-5, 3 + 1e-5 } };
+    memcpy(target.v + base, sliver, sizeof sliver);
+    int t[3] = { base, base + 1, base + 2 };
+    memcpy(target.t[target.nt++], t, sizeof t);
+    target.nv += 3;
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+/* ---- several bodies per role ---- */
+
+static Mesh slab(double x0, double x1, double y1, double z0, double z1)
+{
+    Mesh m = shape_plate(x1 - x0, y1, z1 - z0, NULL, 0, 0);
+    shape_translate(&m, x0, 0, z0);
+    return m;
+}
+
+TEST(overlapping_target_bodies_are_their_union)
+{
+    Mesh stock = slab(0, 80, 50, 0, 3);
+    Mesh bodies[2] = { slab(0, 50, 50, 0, 3), slab(40, 80, 50, 0, 3) };
+    MeshList s = { &stock, 1, 1 }, t = { bodies, 2, 2 };
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    CHECK(layers_build(&s, &t, &cfg, &l, NULL, &err));
+    CHECK(l.count == 1);
+    for (int i = 0; i < l.count; i++) {
+        CHECK(shape_is_empty(&l.items[i].removal));
+        CHECK_NEAR(shape_area(&l.items[i].target), 80 * 50, 1e-6);
+    }
+    layers_free(&l); mesh_free(&stock); mesh_free(&bodies[0]); mesh_free(&bodies[1]);
+}
+
+TEST(overlapping_stock_bodies_are_their_union)
+{
+    Mesh bodies[2] = { slab(0, 50, 50, 0, 3), slab(40, 80, 50, 0, 3) };
+    double hole[1][3] = { { 45, 25, 6 } };
+    Mesh target = shape_plate(80, 50, 3, hole, 1, 64);
+    MeshList s = { bodies, 2, 2 }, t = { &target, 1, 1 };
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    CHECK(layers_build(&s, &t, &cfg, &l, NULL, &err));
+    CHECK(l.count == 1);
+    for (int i = 0; i < l.count; i++) {
+        CHECK_NEAR(shape_area(&l.items[i].stock), 80 * 50, 1e-6);
+        CHECK_NEAR(shape_area(&l.items[i].removal), polygon_area(64, 6), 0.01);
+    }
+    layers_free(&l); mesh_free(&target); mesh_free(&bodies[0]); mesh_free(&bodies[1]);
+}
+
+/* ---- the target's Z extent against the stock's ---- */
+
+static void expect_z_error(double tz0, double tz1, const char *want)
+{
+    Mesh stock = slab(0, 60, 30, 0, 3), target = slab(0, 60, 30, tz0, tz1);
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    bool ok = layers_build_one(&stock, &target, &cfg, &l, &err);
+    CHECK(!ok);
+    if (!ok) CHECK_CONTAINS(err.msg, want);
+    else { fprintf(stderr, "  target z %g..%g was accepted\n", tz0, tz1); layers_free(&l); }
+    mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(target_above_the_stock_is_error)
+{
+    expect_z_error(0, 4, "target has material above the stock (target z max 4.000, stock z max 3.000)");
+    expect_z_error(10, 13, "target has material above the stock");
+}
+
+TEST(target_below_the_stock_is_error)
+{
+    expect_z_error(-1, 3, "target has material below the stock (target z min -1.000, stock z min 0.000)");
+    expect_z_error(-1, 2, "target has material below the stock");
+}
+
+TEST(target_off_the_stock_bottom_is_error)
+{
+    expect_z_error(1, 3, "target does not reach the bottom of the stock (target z min 1.000, stock z min 0.000)");
+}
+
+TEST(target_lower_than_stock_top_is_facing)
+{
+    Mesh stock = slab(0, 60, 30, 0, 3), target = slab(0, 60, 30, 0, 2.5);
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK(l.count == 2);
+    if (l.count == 2) CHECK_NEAR(shape_area(&l.items[0].removal), 60 * 30, 0.01);
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+TEST(target_within_tolerance_of_the_stock_is_accepted)
+{
+    Mesh stock = slab(0, 60, 30, 0, 3), target = slab(0, 60, 30, -0.04, 3.04);
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+int main(void)
+{
+    RUN(new_hole_gives_one_layer_one_region);
+    RUN(blind_pocket_gives_two_layers);
+    RUN(different_tessellation_is_not_removal);
+    RUN(negative_coordinates);
+    RUN(sloped_target_is_not_25d);
+    RUN(target_outside_stock_is_error);
+    RUN(undercut_target_is_error);
+    RUN(undercut_stock_is_error);
+    RUN(open_section_is_error);
+    RUN(keepout_accumulates_from_above);
+    RUN(float_noise_sliver_is_not_a_sloped_face);
+    RUN(overlapping_target_bodies_are_their_union);
+    RUN(overlapping_stock_bodies_are_their_union);
+    RUN(target_above_the_stock_is_error);
+    RUN(target_below_the_stock_is_error);
+    RUN(target_off_the_stock_bottom_is_error);
+    RUN(target_lower_than_stock_top_is_facing);
+    RUN(target_within_tolerance_of_the_stock_is_accepted);
+    TEST_MAIN_END;
+}

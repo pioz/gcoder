@@ -1,0 +1,55 @@
+# gcoder configuration reference.
+#
+# Copy this file next to your models, rename it (for example to conf.yml) and edit it:
+#   cp conf.yml.example my-part/conf.yml
+#   gcoder my-part/conf.yml            # add --view to watch the simulated cut
+#
+# Every key gcoder understands is listed here. Keys that are not commented out show their
+# default value, so deleting any of them changes nothing. The only values you must set are
+# models.stock, models.target and tool.diameter. Keys that are commented out have no fixed
+# default; the comment beside each says what happens when it is absent.
+#
+# Lengths are in millimetres and feeds in mm/min. Paths are resolved relative to this file,
+# not to the directory you run gcoder from. An unknown or repeated key is an error.
+# The README explains each key in more detail.
+
+models:
+  # A 3MF file holding all the bodies (the usual Fusion 360 export). With it, stock, target
+  # and fixtures are body names; `gcoder inspect part.3mf` lists them. Names may use the
+  # patterns * and ?, and every matching body is used.
+  # Without `file`, stock, target and fixtures are paths to STL files instead.
+  file: part.3mf           # no default: remove this line to use STL files
+  stock: stock             # REQUIRED: the raw material, as it sits on the machine
+  target: target           # REQUIRED: the finished part, in the same place inside the stock
+  # fixtures: [clamp*]     # no default (no fixtures): one name or path, or a list of up to 16.
+  #                        # Clamps, screws and anything else the tool must keep clear of.
+  units: mm                # mm | cm | m | in. Unit of STL files; a 3MF declares its own
+  up_axis: z               # z | y. Use y when the model was exported with Y up
+
+origin:
+  offset: [0, 0]           # model X and Y that become machine X0 Y0; [0, 0] is the model origin
+  z_zero: model            # model | stock_top | stock_bottom: where Z0 is. model is the
+                           # design origin plane, the same origin X and Y use
+
+tool:
+  diameter: 2.0            # REQUIRED: diameter of the flat end mill, greater than 0
+  flute_length: 8.0        # usable cutting depth; a feature that needs more is an error
+
+machine:
+  spindle_rpm: 10000       # whole number, written as M3 S...
+  feed_xy: 300             # feed for moves in the cutting plane
+  feed_z: 100              # feed for moves that go down
+  rapid_rate: 1500         # only for the time estimate; G0 runs at the machine's own rate
+
+cut:
+  depth_per_pass: 0.5      # material removed per pass, greater than 0
+  through_extra: 0.3       # how far through cuts go below the stock bottom, 0 or more
+  stepover: 0.4            # pocket stepover as a fraction of the tool diameter, in (0, 1]
+  direction: climb         # climb | conventional
+  safe_clearance: 5.0      # travel height above the tallest of stock and fixtures, 0 or more
+  fixture_clearance: 1.0   # free space kept between the cutter and a fixture, 0 or more
+  tolerance: 0.05          # stock/target differences thinner than this are not cut
+  # max_residue: 0.5       # default: tool.diameter / 4. Leftover material (typically in sharp
+  #                        # inside corners) up to this is a warning, beyond it an error
+
+# output: part.nc          # default: this file's path with the extension replaced by .nc

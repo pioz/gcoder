@@ -1,0 +1,26 @@
+#ifndef GCODER_TEST_SHAPES_H
+#define GCODER_TEST_SHAPES_H
+
+#include "layers.h"
+#include "mesh.h"
+
+/* Meshes made of side walls only (no caps): enough for sectioning and Z levels.
+   Unrelated to src/shape.h. */
+typedef struct { double *xy; int n; } Loop;     /* closed, implicit last to first */
+Loop loop_rect(double x0, double y0, double x1, double y1);      /* counter-clockwise */
+Loop loop_circle(double cx, double cy, double diameter, int segments);   /* counter-clockwise */
+void loop_free(Loop *l);
+/* Appends outward-facing walls for a counter-clockwise loop (clockwise loops are holes). */
+void shape_add_walls(Mesh *m, Loop loop, double z0, double z1);
+/* Lower-left at the origin, z from 0 to thickness; holes are {x, y, diameter}. */
+Mesh shape_plate(double w, double d, double thickness, const double (*holes)[3], int nholes, int segments);
+void shape_translate(Mesh *m, double dx, double dy, double dz);
+/* Adds horizontal caps at the bottom and the top of a wall mesh, filled from its sections just
+   inside its Z range, so that its XY projection is its footprint (the ledges of a stepped body are
+   not added). For bodies that must be closed solids: targets run through job_run, and fixtures.
+   A mesh that already has a face that is not a wall is left as it is. */
+void shape_add_caps(Mesh *m);
+/* layers_build with one body per role, warnings dropped. */
+bool layers_build_one(const Mesh *stock, const Mesh *target, const Config *cfg, Layers *out, Error *err);
+
+#endif

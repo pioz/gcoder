@@ -1,0 +1,26 @@
+#ifndef GCODER_FEATURES_H
+#define GCODER_FEATURES_H
+
+#include "config.h"
+#include "layers.h"
+
+typedef enum { FEAT_DRILL, FEAT_BORE, FEAT_CONTOUR, FEAT_POCKET } FeatureKind;
+typedef struct {
+    FeatureKind kind;
+    Shape region;                 /* material to remove (owned) */
+    Shape keepout;                /* keepout of the feature's lowest layer (owned copy) */
+    double z_top, z_bottom;       /* material extent, before through_extra */
+    bool through;                 /* z_bottom is the stock bottom */
+    bool outer;                   /* region reaches the outside of the stock */
+    double cx, cy;                /* circle centre for drill/bore, region centroid otherwise */
+    double diameter;              /* drill/bore only, else 0 */
+} Feature;
+typedef struct { Feature *items; int count, cap; } FeatureList;
+
+/* Turns the layers' removal regions into features. Errors: a circular hole smaller than the tool,
+   a feature deeper than the flute length. On failure *out is empty. */
+bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Error *err);
+const char *feature_kind_name(FeatureKind k);     /* "drill" "bore" "contour" "pocket" */
+void features_free(FeatureList *f);
+
+#endif
