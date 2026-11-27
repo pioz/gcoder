@@ -1,5 +1,5 @@
-#ifndef GCODER_FEATURES_H
-#define GCODER_FEATURES_H
+#ifndef GCODER_CUT_FEATURES_H
+#define GCODER_CUT_FEATURES_H
 
 #include "config.h"
 #include "layers.h"

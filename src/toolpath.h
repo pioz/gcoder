@@ -2,7 +2,7 @@
 #define GCODER_TOOLPATH_H
 
 #include "config.h"
-#include "features.h"
+#include "cut_features.h"
 #include "layers.h"
 #include "mesh.h"
 

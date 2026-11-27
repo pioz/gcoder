@@ -2,7 +2,7 @@
 #define GCODER_JOB_H
 
 #include "config.h"
-#include "features.h"
+#include "cut_features.h"
 #include "gcode.h"
 #include "layers.h"
 #include "models.h"

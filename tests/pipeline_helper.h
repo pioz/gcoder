@@ -4,7 +4,7 @@
 /* Test meshes and the generator chain (layers, features, order, toolpath, gcode, parse) for tests.
    Functions are static inline so that a test file may use only some of them. */
 
-#include "features.h"
+#include "cut_features.h"
 #include "gcode.h"
 #include "layers.h"
 #include "shapes.h"

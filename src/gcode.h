@@ -2,7 +2,7 @@
 #define GCODER_GCODE_H
 
 #include "config.h"
-#include "features.h"
+#include "cut_features.h"
 #include "toolpath.h"
 
 /* Writes the toolpath as GRBL gcode: comment header, "G21 G90 G17 G94", a retract to safe Z,
