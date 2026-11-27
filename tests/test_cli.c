@@ -97,8 +97,8 @@ static void cleanup_dirs(void)
         char p[800];
         while ((e = readdir(dp))) {
             if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-            snprintf(p, sizeof p, "%s/%s", made_dirs[i], e->d_name);
-            unlink(p);
+            int len = snprintf(p, sizeof p, "%s/%s", made_dirs[i], e->d_name);
+            if (len > 0 && (size_t)len < sizeof p) unlink(p);
         }
         closedir(dp);
         rmdir(made_dirs[i]);
@@ -439,7 +439,7 @@ TEST(help_lists_every_key_of_the_example_config)
         *p++ = '\0';
         keys++;
         /* the help line of a key starts at column 0 (section, output) or after two spaces */
-        char want[80];
+        char want[sizeof line + 8];
         snprintf(want, sizeof want, "\n  %s ", k);
         const char *h = strstr(r.out, want);
         if (!h) {

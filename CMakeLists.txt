@@ -18,6 +18,9 @@ set(FETCHCONTENT_QUIET OFF)
 
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
+# gcoder plays no sound: leave raylib's audio module, and the decoders it bundles, out of the build.
+set(CUSTOMIZE_BUILD ON CACHE BOOL "" FORCE)
+set(SUPPORT_MODULE_RAUDIO OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)  # dependencies must not register their own tests
 # Release tarballs: far smaller than a git clone, which stalls on some networks.
 FetchContent_Declare(raylib

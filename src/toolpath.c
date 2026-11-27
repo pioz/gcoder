@@ -179,6 +179,7 @@ static Loop loop_copy(const double *xy, int n, bool reverse)
 static double loop_nearest(const Loop *l, double x, double y, int *edge, double q[2])
 {
     double best = INFINITY;
+    *edge = 0; q[0] = 0; q[1] = 0;     /* an empty loop: INFINITY, and these */
     for (int i = 0; i < l->n; i++) {
         const double *a = &l->xy[2 * i], *b = &l->xy[2 * ((i + 1) % l->n)];
         double dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
@@ -483,10 +484,11 @@ static void cut_pocket(Emit *e, const Feature *f, int idx, const DoubleList *lev
                 for (int i = 0; i < st->count; i++) {
                     if (done[i]) continue;
                     Loop l = { st->items[i].xy, st->items[i].n };
-                    int ed;
-                    double p[2], d = loop_nearest(&l, e->x, e->y, &ed, p);
+                    int ed = 0;
+                    double p[2] = { 0, 0 }, d = loop_nearest(&l, e->x, e->y, &ed, p);
                     if (d < best_d) { best_d = d; best = i; edge = ed; q[0] = p[0]; q[1] = p[1]; }
                 }
+                if (best < 0) break;         /* only empty rings are left */
                 done[best] = true;
                 const Ring *ring = &st->items[best];
                 Loop l = loop_copy(ring->xy, ring->n, reverse);

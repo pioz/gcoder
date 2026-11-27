@@ -112,13 +112,14 @@ static int wrap(const char *s, float maxw, char lines[][256], int max)
         int wl = (int)(e - s) < 255 ? (int)(e - s) : 255;
         memcpy(word, s, (size_t)wl);
         word[wl] = 0;
-        char trial[512];
+        char trial[sizeof line + sizeof word + 1];
         snprintf(trial, sizeof trial, "%s%s%s", line, line[0] ? " " : "", word);
         if (line[0] && text_w(trial) > maxw) {
             snprintf(lines[n++], 256, "%s", line);
             snprintf(line, sizeof line, "%s", word);
         } else {
-            snprintf(line, sizeof line, "%s", trial);
+            /* a line that cannot be broken any further is cut at the buffer's width */
+            snprintf(line, sizeof line, "%.*s", (int)sizeof line - 1, trial);
         }
         s = e;
     }

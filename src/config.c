@@ -134,13 +134,16 @@ static bool get_enum(Ctx *c, yaml_node_t *map, const char *sect, const char *key
     return fail(c->err, "config: '%s.%s' must be one of: %s", sect, key, list);
 }
 
-static void resolve_path(const Ctx *c, const char *p, char *out, size_t sz)
+/* A path of the config, made absolute against the config's directory. An error when it does not fit. */
+static bool resolve_path(const Ctx *c, const char *key, const char *p, char *out, size_t sz)
 {
     char norm[1024];
-    snprintf(norm, sizeof norm, "%s", p);
+    int n = snprintf(norm, sizeof norm, "%s", p);
+    if (n < 0 || (size_t)n >= sizeof norm) return fail(c->err, "config: '%s' is too long a path", key);
     path_normalize(norm);
-    if (path_is_absolute(norm)) snprintf(out, sz, "%s", norm);
-    else snprintf(out, sz, "%s/%s", c->conf_dir, norm);
+    n = path_is_absolute(norm) ? snprintf(out, sz, "%s", norm) : snprintf(out, sz, "%s/%s", c->conf_dir, norm);
+    if (n < 0 || (size_t)n >= sz) return fail(c->err, "config: '%s' is too long a path", key);
+    return true;
 }
 
 static bool load_models(Ctx *c, yaml_node_t *root, Config *cfg)
@@ -155,15 +158,15 @@ static bool load_models(Ctx *c, yaml_node_t *root, Config *cfg)
     char buf[1024];
     bool has_file, has_stock, has_target;
     if (!get_string(c, m, "models", "file", buf, sizeof buf, &has_file)) return false;
-    if (has_file) resolve_path(c, buf, cfg->file, sizeof cfg->file);
+    if (has_file && !resolve_path(c, "models.file", buf, cfg->file, sizeof cfg->file)) return false;
     if (!get_string(c, m, "models", "stock", buf, sizeof buf, &has_stock)) return false;
     if (!has_stock) return fail(c->err, "config: missing required key 'models.stock'");
     if (has_file) snprintf(cfg->stock, sizeof cfg->stock, "%s", buf);
-    else resolve_path(c, buf, cfg->stock, sizeof cfg->stock);
+    else if (!resolve_path(c, "models.stock", buf, cfg->stock, sizeof cfg->stock)) return false;
     if (!get_string(c, m, "models", "target", buf, sizeof buf, &has_target)) return false;
     if (!has_target) return fail(c->err, "config: missing required key 'models.target'");
     if (has_file) snprintf(cfg->target, sizeof cfg->target, "%s", buf);
-    else resolve_path(c, buf, cfg->target, sizeof cfg->target);
+    else if (!resolve_path(c, "models.target", buf, cfg->target, sizeof cfg->target)) return false;
 
     yaml_node_t *fx = node_at(c, m, "fixtures");
     if (fx) {
@@ -180,7 +183,7 @@ static bool load_models(Ctx *c, yaml_node_t *root, Config *cfg)
                 return fail(c->err, "config: 'models.fixtures' entries must be short strings");
             const char *s = (const char *)items[i]->data.scalar.value;
             if (has_file) snprintf(cfg->fixtures[i], sizeof cfg->fixtures[i], "%s", s);
-            else resolve_path(c, s, cfg->fixtures[i], sizeof cfg->fixtures[i]);
+            else if (!resolve_path(c, "models.fixtures", s, cfg->fixtures[i], sizeof cfg->fixtures[i])) return false;
         }
         cfg->fixture_count = n;
     }
@@ -313,7 +316,7 @@ static bool load_document(Ctx *c, const char *path, Config *cfg)
         if (out->type != YAML_SCALAR_NODE || out->data.scalar.length >= sizeof buf)
             return fail(c->err, "config: 'output' must be a file path");
         snprintf(buf, sizeof buf, "%s", (const char *)out->data.scalar.value);
-        resolve_path(c, buf, cfg->output, sizeof cfg->output);
+        if (!resolve_path(c, "output", buf, cfg->output, sizeof cfg->output)) return false;
     } else {
         config_default_output(path, cfg->output, sizeof cfg->output);
     }

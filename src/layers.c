@@ -267,6 +267,7 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
     bool ok = collect_levels(stock, target, tol, &levels, err);
     if (ok) {
         int n = levels.count - 1;
+        if (n < 1) { free(levels.items); return fail(err, "stock has no height"); }
         out->items = calloc((size_t)n, sizeof *out->items);
         if (!out->items) abort();
         out->count = n;

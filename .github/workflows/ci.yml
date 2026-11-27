@@ -13,7 +13,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install the libraries raylib needs
         if: runner.os == 'Linux'
         run: |
@@ -36,7 +36,7 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -53,7 +53,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Run the example
         run: ./build/gcoder.exe examples/conf.yml
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: gcoder-windows-x64
           path: build/gcoder.exe
