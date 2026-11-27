@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.28)   # FetchContent EXCLUDE_FROM_ALL
 project(gcoder C CXX)
+# An optimised build unless asked otherwise: the simulation is several times slower without it.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)             # gnu11: M_PI and the POSIX calls on glibc and MinGW
@@ -7,9 +12,6 @@ set(CMAKE_CXX_STANDARD 17)          # Clipper2 needs C++17; only src/clip.cpp is
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-
-# Older cmake_minimum_required in the fetched projects fails on CMake 4.
-set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
@@ -19,18 +21,18 @@ set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)  # dependencies must not register their own tests
 # Release tarballs: far smaller than a git clone, which stalls on some networks.
 FetchContent_Declare(raylib
-    URL https://github.com/raysan5/raylib/archive/refs/tags/5.5.tar.gz
-    URL_HASH SHA256=aea98ecf5bc5c5e0b789a76de0083a21a70457050ea4cc2aec7566935f5e258e
+    URL https://github.com/raysan5/raylib/archive/refs/tags/6.2.tar.gz
+    URL_HASH SHA256=df7a13129b1bec9e73a6962efff170beba310ee6eab8f94cd000b7316b4db5ee
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     EXCLUDE_FROM_ALL)   # keeps the dependencies out of `cmake --install`
 FetchContent_Declare(libyaml
-    URL https://github.com/yaml/libyaml/archive/refs/tags/0.2.5.tar.gz
-    URL_HASH SHA256=fa240dbf262be053f3898006d502d514936c818e422afdcf33921c63bed9bf2e
+    URL https://github.com/yaml/libyaml/archive/refs/tags/0.2.7.tar.gz
+    URL_HASH SHA256=7f76964485c67dc4e1537fdfd4ad5c8772bcef501c5451b617e43f831034994e
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     EXCLUDE_FROM_ALL)   # keeps the dependencies out of `cmake --install`
 FetchContent_Declare(miniz
-    URL https://github.com/richgel999/miniz/archive/refs/tags/3.0.2.tar.gz
-    URL_HASH SHA256=c4b4c25a4eb81883448ff8924e6dba95c800094a198dc9ce66a292ac2ef8e018
+    URL https://github.com/richgel999/miniz/archive/refs/tags/3.1.1.tar.gz
+    URL_HASH SHA256=8bb29c7bd6f22356e5583e794bed4a0b3e6dfcbcadb49974fc9270ccca1e5557
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     EXCLUDE_FROM_ALL)   # keeps the dependencies out of `cmake --install`
 set(CLIPPER2_UTILS OFF CACHE BOOL "" FORCE)

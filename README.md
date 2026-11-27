@@ -28,8 +28,8 @@ extraction and a respirator, and keep the dust out of linear rails and screws.
 ## Build and install
 
 You need CMake 3.28 or newer, a C11 and a C++17 compiler (Xcode command line tools on macOS) and
-a network connection for the first configure: the dependencies (raylib 5.5, libyaml 0.2.5,
-miniz 3.0.2, Clipper2 1.5.4) are downloaded as pinned, checksummed tarballs and built with the
+a network connection for the first configure: the dependencies (raylib 6.2, libyaml 0.2.7,
+miniz 3.1.1, Clipper2 1.5.4) are downloaded as pinned, checksummed tarballs and built with the
 project. Nothing else is needed.
 
 ```sh
