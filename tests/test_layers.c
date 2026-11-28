@@ -165,6 +165,52 @@ TEST(ramp_is_a_surface_not_layers)
     layers_free(&l); mesh_free(&stock); mesh_free(&target);
 }
 
+/* A groove with two sloped sides and a flat bottom: the bottom's vertices all lie on the slopes, yet
+   it is a level, so the strip above it is removed down to it and no further. */
+TEST(flat_floor_between_slopes_is_a_level)
+{
+    double groove[6][2] = { { 0, 3 }, { 4, 3 }, { 8, 1 }, { 12, 1 }, { 16, 3 }, { 20, 3 } };
+    Mesh stock = shape_plate(40, 20, 3, NULL, 0, 0), target = shape_profile_plate(40, groove, 6);
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK(l.count == 2 && l.surface_count == 2);
+    if (l.count == 2) {
+        CHECK_NEAR(l.items[0].z_bottom, 1, 1e-9);
+        CHECK_NEAR(shape_area(&l.items[0].removal), 40 * 4, 0.01);     /* above the flat bottom only */
+        CHECK(shape_is_empty(&l.items[1].removal));
+    }
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+/* A slab hanging over the ramp, part of the same body: the cutter cannot get under it. */
+TEST(overhang_above_a_slope_is_undercut)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_ramp_plate(60, 30, 3, 0, 60, 12, 1);
+    Loop slab = loop_rect(25, 2, 35, 6);
+    shape_add_walls(&target, slab, 2.5, 3);
+    loop_free(&slab);
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK_CONTAINS(err.msg, "undercut: target is not reachable from above near");
+    CHECK(l.count == 0 && l.surface_count == 0);
+    mesh_free(&stock); mesh_free(&target);
+}
+
+/* A face that slopes by a hair and looks down (a bottom that is not quite plane) is still flat. */
+TEST(almost_flat_face_looking_down_is_flat)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
+    double bottom[3][3] = { { 0, 0, 0 }, { 0, 30, 0 }, { 60, 0, 0.03 } };
+    add_triangle(&target, bottom);
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK(l.surface_count == 0);
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
 /* A level below the ramp's top still splits the layers, and the ramp's region is target in both. */
 TEST(ramp_beside_a_pocket_keeps_the_pocket_level)
 {
@@ -378,6 +424,9 @@ int main(void)
     RUN(sloped_stock_is_not_25d);
     RUN(target_face_looking_down_is_undercut);
     RUN(ramp_is_a_surface_not_layers);
+    RUN(flat_floor_between_slopes_is_a_level);
+    RUN(overhang_above_a_slope_is_undercut);
+    RUN(almost_flat_face_looking_down_is_flat);
     RUN(ramp_beside_a_pocket_keeps_the_pocket_level);
     RUN(target_outside_stock_is_error);
     RUN(undercut_target_is_error);

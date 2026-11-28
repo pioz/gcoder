@@ -573,7 +573,7 @@ static void keep_bends(const P3 *p, int i0, int i1, bool *keep)
 }
 
 /* Appends the tool-tip path over the straight segment a-b of tool centres: the tool height sampled
-   every SLOPE_SAMPLE, without the samples a straight move reproduces. Between two samples the tool
+   every SLOPE_SAMPLE (closer on a steep surface), without the samples a straight move reproduces. Between two samples the tool
    moves in a straight line, which is only safe while the height changes as gently as the surface
    slopes (`steepest`). Where it jumps (the tool's disc gains or loses a higher bit of surface, as
    beside a hole) the lower sample is raised to the higher one, and where the disc is clear of the
@@ -583,7 +583,9 @@ static void path_add_segment(Path3 *out, const Feature *f, double r, double stee
                              const double b[2])
 {
     double len = hypot(b[0] - a[0], b[1] - a[1]);
-    int n = (int)ceil(len / SLOPE_SAMPLE);
+    /* where the disc comes over an edge of the surface the height bends sharply: the steeper the
+       surface, the closer the samples */
+    int n = (int)ceil(len / (SLOPE_SAMPLE / fmin(8, fmax(1, 2 * steepest))));
     if (n < 1) n = 1;
     P3 *p = malloc((size_t)(n + 1) * sizeof *p);
     double *h = malloc((size_t)(n + 1) * sizeof *h);
@@ -664,31 +666,14 @@ static void level_runs(const Path3 *path, double z_prev, double z, Path3List *ou
     }
 }
 
-/* The direction the passes run in: up the surface's mean slope (X when it has none). A flat tool
-   moving along the slope leaves far smaller steps between passes than one moving across it. */
-static void slope_direction(const SlopeSurface *sf, double d[2])
-{
-    double sx = 0, sy = 0;
-    for (int i = 0; i < sf->count; i++) {
-        const SlopeTri *t = &sf->tri[i];
-        double area = fabs(cross2(t->p[1][0] - t->p[0][0], t->p[1][1] - t->p[0][1],
-                                  t->p[2][0] - t->p[0][0], t->p[2][1] - t->p[0][1])) / 2;
-        sx += area * t->gx;
-        sy += area * t->gy;
-    }
-    double len = hypot(sx, sy);
-    if (len < 1e-9) { d[0] = 1; d[1] = 0; return; }
-    d[0] = sx / len;
-    d[1] = sy / len;
-}
-
-/* The height of the ridge left between two passes `step` apart, at most: across the passes a flat
-   tool leaves a stair of the slope times the step; along them only the sag of its round edge. */
-static double slope_ridge(const SlopeSurface *sf, const double d[2], double r, double step)
+/* The height of the ridge left between two passes `step` apart, at most, on these triangles: across
+   the passes a flat tool leaves a stair of the slope times the step; along them only the sag of its
+   round edge. */
+static double slope_ridge(const SlopeTri *tri, int count, const double d[2], double r, double step)
 {
     double sag = r - sqrt(fmax(0, r * r - step * step / 4)), worst = 0;
-    for (int i = 0; i < sf->count; i++) {
-        const SlopeTri *t = &sf->tri[i];
+    for (int i = 0; i < count; i++) {
+        const SlopeTri *t = &tri[i];
         double along = fabs(t->gx * d[0] + t->gy * d[1]), across = fabs(t->gy * d[0] - t->gx * d[1]);
         worst = fmax(worst, across * step + along * sag);
     }
@@ -696,16 +681,147 @@ static double slope_ridge(const SlopeSurface *sf, const double d[2], double r, d
 }
 
 /* The widest distance between passes, up to the pocket stepover, whose ridges stay within the
-   finishing precision; never below SLOPE_MIN_STEP. */
-static double slope_step(const SlopeSurface *sf, const double d[2], double r, const Config *cfg)
+   finishing precision; never below SLOPE_MIN_STEP, even when that leaves higher ridges. */
+static double slope_step(const SlopeTri *tri, int count, const double d[2], double r, const Config *cfg)
 {
     double hi = cfg->stepover * cfg->tool_diameter, lo = 0;
-    if (slope_ridge(sf, d, r, hi) <= FINISH_PRECISION) return hi;
+    if (slope_ridge(tri, count, d, r, hi) <= FINISH_PRECISION) return hi;
     for (int k = 0; k < 40; k++) {
         double mid = (lo + hi) / 2;
-        if (slope_ridge(sf, d, r, mid) <= FINISH_PRECISION) lo = mid; else hi = mid;
+        if (slope_ridge(tri, count, d, r, mid) <= FINISH_PRECISION) lo = mid; else hi = mid;
     }
     return fmin(fmax(lo, SLOPE_MIN_STEP), cfg->stepover * cfg->tool_diameter);
+}
+
+/* Parallel passes over one connected area of tool positions. */
+typedef struct {
+    Path3List passes;             /* line by line, each line's passes in order along it */
+    int *line_start;              /* nlines + 1 indices into passes */
+    int nlines;
+    double spacing;               /* between lines */
+} PassSet;
+typedef struct { PassSet *items; int count, cap; } PassSetList;
+
+static void pass_set_free(PassSet *ps)
+{
+    path3list_free(&ps->passes);
+    free(ps->line_start);
+    memset(ps, 0, sizeof *ps);
+}
+
+/* Lines along d, at most `step` apart, clipped to the area by the crossings of its ring edges
+   (even-odd), in the frame u = along d, v = across it. */
+static void pass_set_build(PassSet *ps, const Shape *area, const Feature *f, double r, double steepest,
+                           const double d[2], double step)
+{
+    memset(ps, 0, sizeof *ps);
+    double vmin = INFINITY, vmax = -INFINITY;
+    int nedges = 0;
+    for (int k = 0; k < area->count; k++) {
+        nedges += area->items[k].n;
+        for (int i = 0; i < area->items[k].n; i++) {
+            double v = -area->items[k].xy[2 * i] * d[1] + area->items[k].xy[2 * i + 1] * d[0];
+            vmin = fmin(vmin, v);
+            vmax = fmax(vmax, v);
+        }
+    }
+    if (nedges == 0) { vmin = vmax = 0; }
+    ps->nlines = (int)ceil((vmax - vmin) / step - 1e-9);
+    if (ps->nlines < 1) ps->nlines = 1;
+    ps->spacing = (vmax - vmin) / ps->nlines;
+    ps->line_start = calloc((size_t)ps->nlines + 1, sizeof *ps->line_start);
+    double *us = malloc((size_t)(nedges ? nedges : 1) * sizeof *us);
+    if (!ps->line_start || !us) abort();
+    for (int li = 0; li < ps->nlines; li++) {
+        double v = vmin + (li + 0.5) * ps->spacing;
+        int n = 0;
+        ps->line_start[li] = ps->passes.count;
+        for (int k = 0; k < area->count; k++) {
+            const Ring *ring = &area->items[k];
+            for (int i = 0; i < ring->n; i++) {
+                const double *a = &ring->xy[2 * i], *b = &ring->xy[2 * ((i + 1) % ring->n)];
+                double va = -a[0] * d[1] + a[1] * d[0], vb = -b[0] * d[1] + b[1] * d[0];
+                if ((va <= v) == (vb <= v)) continue;
+                double ua = a[0] * d[0] + a[1] * d[1], ub = b[0] * d[0] + b[1] * d[1];
+                us[n++] = ua + (v - va) * (ub - ua) / (vb - va);
+            }
+        }
+        qsort(us, (size_t)n, sizeof *us, cmp_double);
+        for (int k = 0; k + 1 < n; k += 2) {
+            if (us[k + 1] - us[k] < 1e-6) continue;
+            double a[2] = { us[k] * d[0] - v * d[1], us[k] * d[1] + v * d[0] };
+            double b[2] = { us[k + 1] * d[0] - v * d[1], us[k + 1] * d[1] + v * d[0] };
+            Path3 pass = { 0 };
+            path_add_segment(&pass, f, r, steepest, a, b);
+            LIST_PUSH(&ps->passes, pass);
+        }
+    }
+    ps->line_start[ps->nlines] = ps->passes.count;
+    free(us);
+}
+
+#define SLOPE_BINS 12             /* fall-line directions are grouped in sectors of 180 / SLOPE_BINS degrees */
+
+/* The passes for a surface. A flat tool leaves far smaller ridges moving along a slope than across
+   it, so the triangles are grouped by the direction they fall in (opposite directions are the same
+   line), and each group gets its own passes, along its mean fall line, over the tool positions that
+   reach it: within a tool radius of its triangles, inside the allowed area, one set per connected
+   piece. A plain ramp is one group; a chamfer all round a part is two, with two pieces each. */
+static void slope_pass_sets(const Feature *f, const Shape *allowed, double r, double steepest, const Config *cfg,
+                            PassSetList *out)
+{
+    const SlopeSurface *sf = f->surface;
+    memset(out, 0, sizeof *out);
+    SlopeTri *tri = malloc((size_t)(sf->count ? sf->count : 1) * sizeof *tri);
+    if (!tri) abort();
+    for (int bin = 0; bin < SLOPE_BINS; bin++) {
+        int n = 0;
+        double c2 = 0, s2 = 0;
+        Mesh m;
+        memset(&m, 0, sizeof m);
+        for (int i = 0; i < sf->count; i++) {
+            const SlopeTri *t = &sf->tri[i];
+            double angle = atan2(t->gy, t->gx);
+            if (angle < 0) angle += PI;
+            /* sectors centred on 0, 15, 30... degrees: faces that fall along X or Y share one */
+            int b = (int)floor(angle / (PI / SLOPE_BINS) + 0.5) % SLOPE_BINS;
+            if (b != bin) continue;
+            double area = fabs(cross2(t->p[1][0] - t->p[0][0], t->p[1][1] - t->p[0][1],
+                                      t->p[2][0] - t->p[0][0], t->p[2][1] - t->p[0][1])) / 2;
+            c2 += area * cos(2 * angle);
+            s2 += area * sin(2 * angle);
+            tri[n++] = *t;
+            m.v = realloc(m.v, (size_t)(m.nv + 3) * sizeof *m.v);
+            m.t = realloc(m.t, (size_t)(m.nt + 1) * sizeof *m.t);
+            if (!m.v || !m.t) abort();
+            for (int k = 0; k < 3; k++) {
+                memcpy(m.v[m.nv + k], t->p[k], sizeof m.v[0]);
+                m.t[m.nt][k] = m.nv + k;
+            }
+            m.nv += 3;
+            m.nt++;
+        }
+        if (n == 0) continue;
+        double mean = atan2(s2, c2) / 2, d[2] = { cos(mean), sin(mean) };
+        double step = slope_step(tri, n, d, r, cfg);
+        Shape foot, near, area;
+        ShapeList pieces;
+        shape_from_triangles_xy(&m, &foot);
+        mesh_free(&m);
+        shape_offset(&foot, r, &near);
+        shape_intersection(&near, allowed, &area);
+        shape_split(&area, &pieces);
+        shape_free(&foot);
+        shape_free(&near);
+        shape_free(&area);
+        for (int k = 0; k < pieces.count; k++) {
+            PassSet ps;
+            pass_set_build(&ps, &pieces.items[k], f, r, steepest, d, step);
+            if (ps.passes.count) LIST_PUSH(out, ps); else pass_set_free(&ps);
+        }
+        shapelist_free(&pieces);
+    }
+    free(tri);
 }
 
 /* Cuts one run, entering from where the tool is: straight across at the highest tool height on the
@@ -757,56 +873,10 @@ static void cut_slope(Emit *e, const Feature *f, int idx, const DoubleList *leve
     shape_free(&grown);
     if (shape_is_empty(&c0)) { shape_free(&c0); return; }
 
-    double d[2], steepest = 0;
-    slope_direction(sf, d);
-    double step = slope_step(sf, d, r, cfg);
+    double steepest = 0;
     for (int i = 0; i < sf->count; i++) steepest = fmax(steepest, hypot(sf->tri[i].gx, sf->tri[i].gy));
-
-    /* Pass lines in the frame u = along d, v = across it; a line is clipped to the allowed area by
-       the crossings of the ring edges, even-odd. */
-    double vmin = INFINITY, vmax = -INFINITY;
-    int nedges = 0;
-    for (int k = 0; k < c0.count; k++) {
-        nedges += c0.items[k].n;
-        for (int i = 0; i < c0.items[k].n; i++) {
-            double v = -c0.items[k].xy[2 * i] * d[1] + c0.items[k].xy[2 * i + 1] * d[0];
-            vmin = fmin(vmin, v);
-            vmax = fmax(vmax, v);
-        }
-    }
-    int nlines = (int)ceil((vmax - vmin) / step - 1e-9);
-    if (nlines < 1) nlines = 1;
-    double spacing = (vmax - vmin) / nlines;
-    Path3List passes = { 0 };
-    int *line_start = calloc((size_t)nlines + 1, sizeof *line_start);
-    double *us = malloc((size_t)(nedges ? nedges : 1) * sizeof *us);
-    if (!line_start || !us) abort();
-    for (int li = 0; li < nlines; li++) {
-        double v = vmin + (li + 0.5) * spacing;
-        int n = 0;
-        line_start[li] = passes.count;
-        for (int k = 0; k < c0.count; k++) {
-            const Ring *ring = &c0.items[k];
-            for (int i = 0; i < ring->n; i++) {
-                const double *a = &ring->xy[2 * i], *b = &ring->xy[2 * ((i + 1) % ring->n)];
-                double va = -a[0] * d[1] + a[1] * d[0], vb = -b[0] * d[1] + b[1] * d[0];
-                if ((va <= v) == (vb <= v)) continue;
-                double ua = a[0] * d[0] + a[1] * d[1], ub = b[0] * d[0] + b[1] * d[1];
-                us[n++] = ua + (v - va) * (ub - ua) / (vb - va);
-            }
-        }
-        qsort(us, (size_t)n, sizeof *us, cmp_double);
-        for (int k = 0; k + 1 < n; k += 2) {
-            if (us[k + 1] - us[k] < 1e-6) continue;
-            double a[2] = { us[k] * d[0] - v * d[1], us[k] * d[1] + v * d[0] };
-            double b[2] = { us[k + 1] * d[0] - v * d[1], us[k + 1] * d[1] + v * d[0] };
-            Path3 pass = { 0 };
-            path_add_segment(&pass, f, r, steepest, a, b);
-            LIST_PUSH(&passes, pass);
-        }
-    }
-    line_start[nlines] = passes.count;
-    free(us);
+    PassSetList sets;
+    slope_pass_sets(f, &c0, r, steepest, cfg, &sets);
 
     /* Shape rings keep their inside on the left, so the walls are on the right: climb as is. */
     Path3List rings = { 0 };
@@ -822,32 +892,37 @@ static void cut_slope(Emit *e, const Feature *f, int idx, const DoubleList *leve
     }
 
     bool first = true;
-    double reach = fmax(2 * cfg->tool_diameter, 3 * spacing);
     for (int lv = 0; lv < levels->count; lv++) {
         double z = levels->items[lv], z_prev = lv ? levels->items[lv - 1] : f->z_top;
-        for (int k = 0; k < nlines; k++) {
-            int li = lv % 2 ? nlines - 1 - k : k;
-            bool reversed = (li + lv) % 2;
-            int n = line_start[li + 1] - line_start[li];
-            for (int j = 0; j < n; j++) {
-                const Path3 *pass = &passes.items[line_start[li] + (reversed ? n - 1 - j : j)];
-                Path3List runs;
-                level_runs(pass, z_prev, z, &runs);
-                for (int q = 0; q < runs.count; q++)
-                    slope_run(e, &c0, f, &runs.items[reversed ? runs.count - 1 - q : q], reversed, reach, idx, &first);
-                path3list_free(&runs);
+        for (int si = 0; si < sets.count; si++) {
+            const PassSet *ps = &sets.items[si];
+            double reach = fmax(2 * cfg->tool_diameter, 3 * ps->spacing);
+            for (int k = 0; k < ps->nlines; k++) {
+                int li = lv % 2 ? ps->nlines - 1 - k : k;
+                bool reversed = (li + lv) % 2;
+                int n = ps->line_start[li + 1] - ps->line_start[li];
+                for (int j = 0; j < n; j++) {
+                    const Path3 *pass = &ps->passes.items[ps->line_start[li] + (reversed ? n - 1 - j : j)];
+                    Path3List runs;
+                    level_runs(pass, z_prev, z, &runs);
+                    for (int q = 0; q < runs.count; q++)
+                        slope_run(e, &c0, f, &runs.items[reversed ? runs.count - 1 - q : q], reversed, reach, idx,
+                                  &first);
+                    path3list_free(&runs);
+                }
             }
         }
         for (int k = 0; k < rings.count; k++) {
             Path3List runs;
             level_runs(&rings.items[k], z_prev, z, &runs);
-            for (int q = 0; q < runs.count; q++) slope_run(e, &c0, f, &runs.items[q], false, reach, idx, &first);
+            for (int q = 0; q < runs.count; q++)
+                slope_run(e, &c0, f, &runs.items[q], false, 2 * cfg->tool_diameter, idx, &first);
             path3list_free(&runs);
         }
     }
     retract(e);
-    free(line_start);
-    path3list_free(&passes);
+    for (int si = 0; si < sets.count; si++) pass_set_free(&sets.items[si]);
+    free(sets.items);
     path3list_free(&rings);
     shape_free(&c0);
 }

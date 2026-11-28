@@ -14,17 +14,18 @@ typedef struct {
 } Layer;
 /* One triangle of a sloped face, counter-clockwise seen from above. Its plane is
    z = p[0][2] + gx * (x - p[0][0]) + gy * (y - p[0][1]). */
-typedef struct { double p[3][3]; double gx, gy; } SlopeTri;
+typedef struct { double p[3][3]; double gx, gy; int body; } SlopeTri;   /* body: index of its target body */
 /* A connected sloped part of the target's top surface: a ramp, a chamfer, a faceted curve. In the
    layers its region counts as target material up to z_max, so the 2.5D features stop there; the
    material between z_max and the surface is the job of a slope feature. */
 typedef struct {
     SlopeTri *tri; int count;
-    Shape region;                 /* XY projection of the triangles */
+    Shape region;                 /* XY projection of the triangles, less where the target stands above them */
     double z_min, z_max;          /* Z range of the triangles */
 } SlopeSurface;
 
-/* The surface's Z at (x, y); false when no triangle is there. */
+/* The Z of the surface's triangles at (x, y), whether or not the point is in its region; false when
+   no triangle is there. */
 bool surface_height_at(const SlopeSurface *s, double x, double y, double *z);
 /* The lowest Z at which a flat tool of radius r centred at (cx, cy) touches the surface without
    cutting into it: the highest surface point under the tool's disc. -INFINITY when the disc is
@@ -49,7 +50,8 @@ typedef struct {
    look up; they become out->surfaces, and the vertices lying on them add no Z level. A target face
    within about 0.6 degrees of vertical is a wall, and counts as target over its whole footprint.
    Each role may hold several bodies: each body is sectioned on its own and the sections of a role
-   are united. Errors: a sloped stock face, a sloped target face that looks down, a section that is
+   are united. Where another target body stands on a sloped face, the face is not part of the surface.
+   Errors: a sloped stock face, a sloped target face that looks down, a section that is
    not closed, target material above, below or
    outside the stock (Z compared within tolerance), a target that does not reach the stock bottom, an
    undercut (a layer wider than the one below it) in either role. Differences thinner than

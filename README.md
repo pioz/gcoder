@@ -136,7 +136,8 @@ above the tallest of them.
 - The **target** may also have **sloped faces that look up**: a ramp, a chamfer, a taper. They are
   cut as `slope` features (see below). A sloped face that looks down is an overhang the cutter
   cannot reach: `undercut: a sloped target face looks down near (x, y)`. Walls stay vertical; a
-  wall within about half a degree of vertical counts as vertical.
+  wall within about half a degree of vertical counts as vertical and is kept over its whole
+  footprint, so up to 0.01 mm per millimetre of its height is left on it, unreported.
 - Every body, fixtures included, must be a **closed solid** (walls and the horizontal faces
   between them), so that a horizontal section is made of closed outlines and the body seen from
   above covers its footprint. Otherwise: `target section is not closed near (x, y)`, or a body
@@ -328,13 +329,19 @@ surface under it and never cuts into the part. What that means in practice:
 - **Passes run along the slope**, up and down it. That way a flat tool leaves only a faint ridge
   between two passes; the distance between passes is chosen so that the ridge stays within
   0.005 mm, and is never more than `cut.stepover`. On a plain ramp that is about a quarter of the
-  tool diameter. A surface that slopes in several directions (a cone, a dome) needs passes much
-  closer together, down to 0.05 mm apart, and takes correspondingly long.
-- **Beside a wall the slope is left slightly high.** The tool cannot get closer to a wall than its
-  radius, and there its flat end rests on the surface one radius further up the slope. A wedge
-  stays along the wall, as wide as the tool radius and as high as the slope rises over one
-  radius (0.16 mm for a 2 mm tool on a 9 degree ramp). The run reports it as `material left`
-  warnings. Where the slope ends in open air, or at the edge of the stock, nothing is left.
+  tool diameter. The faces of a surface are grouped by the direction they fall in, in sectors of
+  15 degrees, and each group gets its own passes: a chamfer all round a part is cut side by side.
+  A surface that curves across the passes (a cone, a dome) needs them much closer together, down
+  to 0.05 mm apart; it takes correspondingly long, and at that limit the ridges can be higher
+  than 0.005 mm.
+- **Beside a wall the slope is left slightly high**, because the tool cannot get closer to a wall
+  than its radius while its flat end rests on the highest point under it. Along a wall that runs
+  up the slope a wedge stays, as wide as the tool radius and as high as the slope rises over one
+  radius (0.16 mm for a 2 mm tool on a 9 degree ramp). Against a wall, a pin or a boss at the
+  **foot** of a slope the strip is a whole tool diameter wide and twice as high, which with the
+  default `max_residue` is an error. The same goes for the bottom of a V or of a concave curve
+  narrower than the tool. The run reports all of these as `material left`. Where the slope ends
+  in open air, at the edge of the stock or on a floor below it, nothing is left.
 - **Downhill moves are slowed** so that their vertical part does not exceed `machine.feed_z`.
 - The region of a slope counts as part of the target down to the slope's top edge: a pocket or a
   step above a slope is cut first as usual, and the slope starts from there.
@@ -394,6 +401,7 @@ gcode file, and the program is still produced, so read each one before you cut.
 | `3MF components are not supported ...` | Export bodies, not components. |
 | `stock is not 2.5D: sloped face near (x, y)` | A face of the stock is neither horizontal nor vertical. Only the target may have sloped faces. |
 | `undercut: a sloped target face looks down near (x, y)` | A sloped face of the target faces downwards: an overhang, which cannot be cut from above. |
+| `undercut: target is not reachable from above near (x, y)` | Part of the target hangs over something lower, a sloped face included. |
 | `stock section is not closed near (x, y)` (or `target`) | The body is not a closed solid, or has a stray face; the position points at the opening. |
 | `target has material outside the stock near (x, y)` | The target is not inside the stock. Usually the two bodies are not overlapping in place. |
 | `target has material above the stock (target z max ..., stock z max ...)` (or `below`, with z min) | The target is taller than the stock, or sits lower; usually the bodies are not in place in Z. |

@@ -152,6 +152,31 @@ Mesh shape_ramp_plate(double w, double d, double thickness, double x0, double x1
     return m;
 }
 
+Mesh shape_profile_plate(double w, const double (*profile)[2], int n)
+{
+    Mesh m;
+    memset(&m, 0, sizeof m);
+    snprintf(m.name, sizeof m.name, "profile");
+    double y0 = profile[0][0], y1 = profile[n - 1][0];
+    for (int k = 0; k + 1 < n; k++) {
+        const double *p = profile[k], *q = profile[k + 1];
+        /* the top, counter-clockwise seen from above */
+        double a[3] = { 0, p[0], p[1] }, b[3] = { w, p[0], p[1] }, c[3] = { w, q[0], q[1] }, d[3] = { 0, q[0], q[1] };
+        add_quad(&m, a, b, c, d);
+        /* the end walls under this stretch of the profile */
+        for (int s = 0; s < 2; s++) {
+            double x = s ? w : 0;
+            double e[3] = { x, p[0], 0 }, f[3] = { x, q[0], 0 }, g[3] = { x, q[0], q[1] }, h[3] = { x, p[0], p[1] };
+            add_quad(&m, e, f, g, h);
+        }
+    }
+    double f0[3] = { 0, y0, 0 }, f1[3] = { w, y0, 0 }, f2[3] = { w, y0, profile[0][1] }, f3[3] = { 0, y0, profile[0][1] };
+    add_quad(&m, f0, f1, f2, f3);
+    double b0[3] = { 0, y1, 0 }, b1[3] = { w, y1, 0 }, b2[3] = { w, y1, profile[n - 1][1] }, b3[3] = { 0, y1, profile[n - 1][1] };
+    add_quad(&m, b0, b1, b2, b3);
+    return m;
+}
+
 void shape_translate(Mesh *m, double dx, double dy, double dz)
 {
     for (int i = 0; i < m->nv; i++) {
