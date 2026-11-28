@@ -10,6 +10,7 @@ typedef struct { Circle *items; int count, cap; } CircleList;
 typedef struct {
     Feature f;
     bool is_circle;
+    bool is_slope;                /* made from a sloped surface, not from the layers' removal */
     int last_layer;
     bool matched;                 /* extended by a region of the layer being processed */
 } Work;
@@ -30,6 +31,7 @@ const char *feature_kind_name(FeatureKind k)
     case FEAT_BORE: return "bore";
     case FEAT_CONTOUR: return "contour";
     case FEAT_POCKET: return "pocket";
+    case FEAT_SLOPE: return "slope";
     }
     return "?";
 }
@@ -217,11 +219,44 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
         candidates_free(&cands);
     }
 
+    /* One slope per sloped surface. The walls around it are the target material of every layer that
+       reaches above its lowest point, its own region excepted. */
+    for (int k = 0; k < layers->surface_count; k++) {
+        const SlopeSurface *sf = &layers->surfaces[k];
+        int low = -1;
+        for (int i = 0; i < layers->count; i++)
+            if (layers->items[i].z_top > sf->z_min + tol) low = i;
+        if (low < 0) continue;
+        const Layer *L = &layers->items[low];
+        Work nw;
+        memset(&nw, 0, sizeof nw);
+        shape_intersection(&sf->region, &L->stock, &nw.f.region);
+        if (shape_area(&nw.f.region) <= 1e-6) { shape_free(&nw.f.region); continue; }
+        /* opened: where the region meets a hole or a wall, the two outlines differ by a hair */
+        Shape around;
+        shape_difference(&L->keepout, &sf->region, &around);
+        shape_open(&around, tol / 2, &nw.f.keepout);
+        shape_free(&around);
+        shape_copy(&L->stock, &nw.f.stock);
+        nw.f.kind = FEAT_SLOPE;
+        nw.f.surface = sf;
+        nw.f.z_top = fmin(sf->z_max, layers->stock_top);
+        nw.f.z_bottom = fmax(sf->z_min, layers->stock_bottom);
+        nw.is_slope = true;
+        if (work.count == top_cap) {
+            top_cap = top_cap ? top_cap * 2 : 8;
+            top_layer = realloc(top_layer, (size_t)top_cap * sizeof *top_layer);
+            if (!top_layer) abort();
+        }
+        top_layer[work.count] = low;
+        LIST_PUSH(&work, nw);
+    }
+
     bool ok = true;
     for (int w = 0; w < work.count && ok; w++) {
         Work *x = &work.items[w];
         Feature *f = &x->f;
-        f->through = fabs(f->z_bottom - layers->stock_bottom) <= tol;
+        f->through = !x->is_slope && fabs(f->z_bottom - layers->stock_bottom) <= tol;
         if (!x->is_circle) {
             double c[2];
             shape_centroid(&f->region, c);
@@ -229,7 +264,9 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
         }
         f->outer = reaches_outside(&f->region, &layers->items[top_layer[w]].stock, tol);
         double tool = cfg->tool_diameter;
-        if (x->is_circle) {
+        if (x->is_slope) {
+            /* kind set above */
+        } else if (x->is_circle) {
             double d = f->diameter;
             /* Pecking cuts a hole of the tool's diameter: only a drill when that is within the
                finishing precision of the modelled wall (2 x radial precision on the diameter). */

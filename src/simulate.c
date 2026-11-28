@@ -104,6 +104,42 @@ static void fill_shape(HeightMap *h, const Shape *s, float z)
     free(xs);
 }
 
+/* Lowers the cells whose centre lies in the sloped surface's region to the surface's Z there. The
+   layers hold the region as material up to the surface's top, so the cells are above it. Outside
+   the region the triangles are under other target material and do not count. */
+static void lower_to_surface(HeightMap *h, const SlopeSurface *sf)
+{
+    const Grid *g = &h->grid;
+    HeightMap in;
+    heightmap_alloc(&in, g, 0);
+    fill_shape(&in, &sf->region, 1);
+    for (int i = 0; i < sf->count; i++) {
+        const SlopeTri *t = &sf->tri[i];
+        double lo[2] = { INFINITY, INFINITY }, hi[2] = { -INFINITY, -INFINITY };
+        for (int k = 0; k < 3; k++) {
+            lo[0] = fmin(lo[0], t->p[k][0]); hi[0] = fmax(hi[0], t->p[k][0]);
+            lo[1] = fmin(lo[1], t->p[k][1]); hi[1] = fmax(hi[1], t->p[k][1]);
+        }
+        int ix0 = first_centre_at_or_after(g->x0, g->cell, lo[0] - g->cell), ix1 = last_centre_at_or_before(g->x0, g->cell, hi[0] + g->cell);
+        int iy0 = first_centre_at_or_after(g->y0, g->cell, lo[1] - g->cell), iy1 = last_centre_at_or_before(g->y0, g->cell, hi[1] + g->cell);
+        if (ix0 < 0) ix0 = 0;
+        if (iy0 < 0) iy0 = 0;
+        if (ix1 > g->nx - 1) ix1 = g->nx - 1;
+        if (iy1 > g->ny - 1) iy1 = g->ny - 1;
+        SlopeSurface one = { (SlopeTri *)t, 1, { 0 }, 0, 0 };
+        for (int iy = iy0; iy <= iy1; iy++)
+            for (int ix = ix0; ix <= ix1; ix++) {
+                double z;
+                size_t i = (size_t)iy * (size_t)g->nx + (size_t)ix;
+                float *cell = &h->h[i];
+                if (in.h[i] == 0 || *cell == h->floor) continue;
+                if (!surface_height_at(&one, cell_x(g, ix), cell_y(g, iy), &z)) continue;
+                if ((float)z < *cell) *cell = (float)z;
+            }
+    }
+    heightmap_free(&in);
+}
+
 /* The grid for the stock sections of all layers, padded by tool radius + GRID_MARGIN. */
 static Grid layers_grid(const Layers *layers, double tool_radius)
 {
@@ -139,6 +175,7 @@ void heightmap_from_layers(const Layers *layers, bool target, double tool_radius
         const Layer *L = &layers->items[i];
         fill_shape(out, target ? &L->target : &L->stock, (float)L->z_top);
     }
+    for (int k = 0; target && k < layers->surface_count; k++) lower_to_surface(out, &layers->surfaces[k]);
 }
 
 bool heightmap_matches_footprint(const HeightMap *target, const Shape *footprint, double *x, double *y)
@@ -396,28 +433,84 @@ static int cmp_float(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-/* The distinct target heights, ascending (a 2.5D target has one per layer, plus floor). */
-static FloatList target_levels(const HeightMap *target)
+#define MAX_LEVELS 64             /* more distinct target heights than this: a sloped target */
+
+/* The distinct target heights, ascending (a 2.5D target has one per layer, plus floor). Gives up
+   with *many set once there are more than MAX_LEVELS. */
+static FloatList target_levels(const HeightMap *target, bool *many)
 {
     FloatList l = { 0 };
     size_t n = cell_count(&target->grid);
-    for (size_t i = 0; i < n; i++) {
-        int k = 0;
-        while (k < l.count && l.items[k] != target->h[i]) k++;
-        if (k == l.count) LIST_PUSH(&l, target->h[i]);
+    *many = false;
+    for (size_t i = 0; i < n && !*many; i++) {
+        int k = l.count - 1;                      /* neighbours mostly repeat the last height found */
+        while (k >= 0 && l.items[k] != target->h[i]) k--;
+        if (k >= 0) continue;
+        if (l.count == MAX_LEVELS) *many = true;
+        else LIST_PUSH(&l, target->h[i]);
     }
     if (l.count) qsort(l.items, (size_t)l.count, sizeof *l.items, cmp_float);
     return l;
 }
 
-/* For every subject cell with a limit (limit[i] finite), the squared distance in cells to the nearest
-   cell q with allowed[q] (NULL: any cell) whose target surface is below limit[i]; EDT_FAR when there
-   is none. Since target heights take few values, one distance transform per level suffices. */
-static double *distance_below(const HeightMap *target, const double *limit, const unsigned char *allowed)
+typedef struct { int dx, dy, d2; } Offset;
+
+static int cmp_offset(const void *a, const void *b)
+{
+    return ((const Offset *)a)->d2 - ((const Offset *)b)->d2;
+}
+
+/* distance_below for a target with too many heights for one transform per height: each subject cell
+   looks around itself, nearest cells first, up to `reach` cells away. Farther than that is EDT_FAR. */
+static double *distance_below_near(const HeightMap *target, const double *limit, const unsigned char *allowed,
+                                   int reach)
 {
     const Grid *g = &target->grid;
     size_t n = cell_count(g);
-    FloatList lv = target_levels(target);
+    double *out = malloc((n ? n : 1) * sizeof *out);
+    int side = 2 * reach + 1, count = 0;
+    Offset *offsets = malloc((size_t)side * (size_t)side * sizeof *offsets);
+    if (!out || !offsets) abort();
+    for (int dy = -reach; dy <= reach; dy++)
+        for (int dx = -reach; dx <= reach; dx++)
+            if (dx * dx + dy * dy <= reach * reach) offsets[count++] = (Offset){ dx, dy, dx * dx + dy * dy };
+    qsort(offsets, (size_t)count, sizeof *offsets, cmp_offset);
+    /* most cells of uncut stock have no allowed cell in reach at all: one transform rules them out */
+    double *to_allowed = allowed ? distance_transform(allowed, g->nx, g->ny) : NULL;
+    for (int iy = 0; iy < g->ny; iy++)
+        for (int ix = 0; ix < g->nx; ix++) {
+            size_t i = (size_t)iy * (size_t)g->nx + (size_t)ix;
+            out[i] = EDT_FAR;
+            if (isinf(limit[i])) continue;
+            if (to_allowed && to_allowed[i] > (double)reach * reach) continue;
+            for (int k = 0; k < count; k++) {
+                int jx = ix + offsets[k].dx, jy = iy + offsets[k].dy;
+                if (jx < 0 || jy < 0 || jx >= g->nx || jy >= g->ny) continue;
+                size_t j = (size_t)jy * (size_t)g->nx + (size_t)jx;
+                if ((allowed && !allowed[j]) || !(target->h[j] < limit[i])) continue;
+                out[i] = offsets[k].d2;
+                break;
+            }
+        }
+    free(offsets);
+    free(to_allowed);
+    return out;
+}
+
+/* For every subject cell with a limit (limit[i] finite), the squared distance in cells to the nearest
+   cell q with allowed[q] (NULL: any cell) whose target surface is below limit[i]; EDT_FAR when there
+   is none. A 2.5D target's heights take few values, so one distance transform per level suffices;
+   a sloped target is searched around each subject cell instead, up to `reach` cells away. */
+static double *distance_below(const HeightMap *target, const double *limit, const unsigned char *allowed, int reach)
+{
+    const Grid *g = &target->grid;
+    size_t n = cell_count(g);
+    bool many;
+    FloatList lv = target_levels(target, &many);
+    if (many) {
+        free(lv.items);
+        return distance_below_near(target, limit, allowed, reach);
+    }
     int *level = malloc(n * sizeof *level);       /* index of the highest level below the limit, or -1 */
     double *out = malloc(n * sizeof *out);
     unsigned char *feature = malloc(n);
@@ -442,8 +535,11 @@ static double *distance_below(const HeightMap *target, const double *limit, cons
 }
 
 /* Gouge: cells below the target by more than tol. A gouged cell's penetration is its distance (cell
-   centre to cell centre) to the nearest cell where the target is lower, i.e. not material at that
-   height. Centre distances overstate the depth into the wall by up to half a cell, so a component is a
+   centre to cell centre) to the nearest cell where the target is lower than both the target here and
+   the cut itself (each within tol), i.e. where the tool could be at the height it cut to. Against a
+   wall that is how far the cut went into the wall; on a slope, how far sideways the cut is from where
+   the surface comes down to it, so a deep cut into a steep face counts however close its edge is.
+   Centre distances overstate the depth into the wall by up to half a cell, so a component is a
    gouge when some cell penetrates farther than tol + cell / 2.
    Labels the components below the target into labels (mask is scratch) and returns their stats, keep set
    on the gouges and worst the depth; NULL with *count 0 when no cell is below the target. */
@@ -457,12 +553,12 @@ static Component *gouge_components(const HeightMap *res, const HeightMap *target
     int gouged = 0;
     for (size_t i = 0; i < n; i++) {
         mask[i] = res->h[i] < target->h[i] - tol;
-        limit[i] = mask[i] ? target->h[i] - tol : INFINITY;
+        limit[i] = mask[i] ? fmin(target->h[i] - tol, fmax(res->h[i], stock_bottom) + tol) : INFINITY;
         gouged += mask[i];
     }
     *count = 0;
     if (gouged == 0) { free(limit); return NULL; }
-    double *d2 = distance_below(target, limit, NULL);
+    double *d2 = distance_below(target, limit, NULL, (int)ceil(tol / g->cell) + 3);
     free(limit);
     *count = label_components(mask, g->nx, g->ny, labels);
     Component *c = component_stats(g, labels, *count);
@@ -520,8 +616,8 @@ static void leftovers_free(Leftovers *l)
 }
 
 /* Labels the components above the target into labels (mask is scratch); count 0 when there are none. */
-static Leftovers leftover_components(const HeightMap *res, const HeightMap *target, double tol, double stock_bottom,
-                                     int *labels, unsigned char *mask)
+static Leftovers leftover_components(const HeightMap *res, const HeightMap *target, double tol, double max_residue,
+                                     double stock_bottom, int *labels, unsigned char *mask)
 {
     Leftovers out = { 0 };
     const Grid *g = &res->grid;
@@ -537,7 +633,7 @@ static Leftovers leftover_components(const HeightMap *res, const HeightMap *targ
         left += mask[i];
     }
     if (left == 0) { free(limit); free(clear); return out; }
-    double *d2 = distance_below(target, limit, clear);
+    double *d2 = distance_below(target, limit, clear, (int)ceil(max_residue / g->cell) + 3);
     free(limit);
     free(clear);
     int count = label_components(mask, g->nx, g->ny, labels);
@@ -572,7 +668,7 @@ static void check_leftover(const HeightMap *res, const HeightMap *target, double
                            double stock_bottom, int *labels, unsigned char *mask, IssueList *issues)
 {
     const Grid *g = &res->grid;
-    Leftovers L = leftover_components(res, target, tol, stock_bottom, labels, mask);
+    Leftovers L = leftover_components(res, target, tol, max_residue, stock_bottom, labels, mask);
     if (L.count == 0) { leftovers_free(&L); return; }
     Component *c = L.c;
     int count = L.count;
@@ -590,7 +686,7 @@ static void check_leftover(const HeightMap *res, const HeightMap *target, double
         if (!error && warnings > MAX_LEFTOVER_WARNINGS) continue;
         double xy[2], w = (c[k].ix1 - c[k].ix0 + 1) * g->cell, h = (c[k].iy1 - c[k].iy0 + 1) * g->cell;
         centroid(&c[k], xy);
-        bool thickness = nearest[k] <= 2.0 + 1e-9 && c[k].worst <= fmax(w, h) + 1e-9;
+        bool thickness = nearest[k] <= 2.0 + 1e-9 && c[k].worst <= fmin(w, h) + 1e-9;
         char what[128];
         if (thickness) snprintf(what, sizeof what, "material left, up to %.2f mm thick,", c[k].worst);
         else snprintf(what, sizeof what, "material left, up to %.2f mm high over a %.1f x %.1f mm area,", height[k], w, h);
@@ -653,7 +749,7 @@ void sim_classify(const HeightMap *surface, const HeightMap *target, double stoc
     for (size_t i = 0; c && i < n; i++)
         if (labels[i] && c[labels[i]].keep) out[i] = SIM_CLASS_GOUGED;
     free(c);
-    Leftovers L = leftover_components(&res, target, cfg->tolerance, stock_bottom, labels, mask);
+    Leftovers L = leftover_components(&res, target, cfg->tolerance, cfg->max_residue, stock_bottom, labels, mask);
     for (size_t i = 0; L.count && i < n; i++)
         if (labels[i] && L.c[labels[i]].keep) out[i] = SIM_CLASS_LEFT;
     leftovers_free(&L);

@@ -4,7 +4,7 @@
 #include "config.h"
 #include "layers.h"
 
-typedef enum { FEAT_DRILL, FEAT_BORE, FEAT_CONTOUR, FEAT_POCKET } FeatureKind;
+typedef enum { FEAT_DRILL, FEAT_BORE, FEAT_CONTOUR, FEAT_POCKET, FEAT_SLOPE } FeatureKind;
 typedef struct {
     FeatureKind kind;
     Shape region;                 /* material to remove (owned) */
@@ -15,13 +15,17 @@ typedef struct {
     bool outer;                   /* region reaches the outside of the stock */
     double cx, cy;                /* circle centre for drill/bore, region centroid otherwise */
     double diameter;              /* drill/bore only, else 0 */
+    const SlopeSurface *surface;       /* slope only: the sloped surface, owned by the Layers */
 } Feature;
 typedef struct { Feature *items; int count, cap; } FeatureList;
 
-/* Turns the layers' removal regions into features. Errors: a circular hole smaller than the tool,
-   a feature deeper than the flute length. On failure *out is empty. */
+/* Turns the layers' removal regions into features, and each sloped surface into a slope: its
+   region is the surface's footprint on the stock, z_top the top of the surface and z_bottom its
+   lowest point, its keepout the target material that stands above that lowest point around it.
+   Slopes point into `layers`, which must outlive the list. Errors: a circular hole smaller than the
+   tool, a feature deeper than the flute length. On failure *out is empty. */
 bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Error *err);
-const char *feature_kind_name(FeatureKind k);     /* "drill" "bore" "contour" "pocket" */
+const char *feature_kind_name(FeatureKind k);     /* "drill" "bore" "contour" "pocket" "slope" */
 void features_free(FeatureList *f);
 
 #endif

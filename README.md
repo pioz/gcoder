@@ -130,10 +130,14 @@ above the tallest of them.
 
 ### Model rules
 
-- Everything is **2.5D with vertical walls**. Every face must be either horizontal or vertical
-  (within a fraction of a degree). A chamfer, a fillet on the top edge or a countersink is an
-  error: `stock is not 2.5D: sloped face near (x, y)`. Vertical rounds such as a rounded
-  corner of the outline are fine.
+- The **stock is 2.5D with vertical walls**: every face horizontal or vertical (within a fraction
+  of a degree). Otherwise: `stock is not 2.5D: sloped face near (x, y)`. Vertical rounds such
+  as a rounded corner of the outline are fine.
+- The **target** may also have **sloped faces that look up**: a ramp, a chamfer, a taper. They are
+  cut as `slope` features (see below). A sloped face that looks down is an overhang the cutter
+  cannot reach: `undercut: a sloped target face looks down near (x, y)`. Walls stay vertical; a
+  wall within about half a degree of vertical counts as vertical and is kept over its whole
+  footprint, so up to 0.01 mm per millimetre of its height is left on it, unreported.
 - Every body, fixtures included, must be a **closed solid** (walls and the horizontal faces
   between them), so that a horizontal section is made of closed outlines and the body seen from
   above covers its footprint. Otherwise: `target section is not closed near (x, y)`, or a body
@@ -310,11 +314,38 @@ position and depth of each:
 | `bore` | A round hole larger than the tool, either through (any size), or blind and no wider than two tool diameters. | A helix of `G2`/`G3` arcs along the wall, one turn per pass, then a flat circle at the bottom. The tool follows the wall only: up to two tool diameters this clears the hole, wider than that it leaves a core (see below). |
 | `pocket` | A blind recess, or a blind round hole wider than two tool diameters. | Cleared completely: concentric offsets from the middle outwards, then a finishing ring along the wall, at every depth. The tool centre may run in empty space beside the recess (a hole the stock already has, or the outside of the stock), so a recess narrower than the tool next to such a space, like a counterbore around an existing hole, is still cut. |
 | `contour` | A **through** region that is not a round hole: a window, a slot, a trim of the outline. | Only the outline is cut, at every depth. |
+| `slope` | A connected sloped part of the target's top: a ramp, a chamfer, a faceted curve. | Straight passes along the slope, back and forth, with the tool moving in XY and Z together and resting on the surface; then a pass along the walls around it. Repeated one `depth_per_pass` deeper each time until the surface is reached everywhere. |
 
-Features are cut in a fixed order: `drill`, then `bore`, then `pocket`, then the contours, inner
-windows before outer trims. Cuts that separate material come last, so the part stays supported
+Features are cut in a fixed order: `drill`, then `bore`, then `pocket`, then `slope`, then the
+contours, inner windows before outer trims. Cuts that separate material come last, so the part stays supported
 as long as possible. Inside each group the nearest feature comes next, starting from the origin;
 a feature that lies under another one waits for it. Arcs are used only for bores; every pocket wall and every contour is a `G1` polyline.
+
+### Slopes
+
+A slope is cut with the flat end of the tool, so the tool tip is held at the highest point of the
+surface under it and never cuts into the part. What that means in practice:
+
+- **Passes run along the slope**, up and down it. That way a flat tool leaves only a faint ridge
+  between two passes; the distance between passes is chosen so that the ridge stays within
+  0.005 mm, and is never more than `cut.stepover`. On a plain ramp that is about a quarter of the
+  tool diameter. The faces of a surface are grouped by the direction they fall in, in sectors of
+  15 degrees, and each group gets its own passes: a chamfer all round a part is cut side by side.
+  A surface that curves across the passes (a cone, a dome) needs them much closer together, down
+  to 0.05 mm apart; it takes correspondingly long, and at that limit the ridges can be higher
+  than 0.005 mm.
+- **Beside a wall the slope is left slightly high**, because the tool cannot get closer to a wall
+  than its radius while its flat end rests on the highest point under it. Along a wall that runs
+  up the slope a wedge stays, as wide as the tool radius and as high as the slope rises over one
+  radius (0.16 mm for a 2 mm tool on a 9 degree ramp). Against a wall, a pin or a boss at the
+  **foot** of a slope the strip is a whole tool diameter wide and twice as high, which with the
+  default `max_residue` is an error. The same goes for the bottom of a V or of a concave curve
+  narrower than the tool. The run reports all of these as `material left`. Where the slope ends
+  in open air, at the edge of the stock or on a floor below it, nothing is left.
+- **Downhill moves are slowed** so that their vertical part does not exceed `machine.feed_z`.
+- The region of a slope counts as part of the target down to the slope's top edge: a pocket or a
+  step above a slope is cut first as usual, and the slope starts from there.
+- Holes through a slope are bored first and the passes then run over them.
 
 A drill, or a bore of at most two tool diameters, is cleared completely. A through hole wider than
 that, and any through window, is **contoured, not cleared**: the tool follows the edge and the
@@ -368,7 +399,9 @@ gcode file, and the program is still produced, so read each one before you cut.
 | `config: 'output' (...) is the config file itself`, `config: 'output' (...) is the model file ...` | The output would overwrite an input. |
 | `no body matches stock "..."; available: ...` | A name in the config is not in the 3MF. The message lists what is. (The same for `target` and `fixture`.) |
 | `3MF components are not supported ...` | Export bodies, not components. |
-| `stock is not 2.5D: sloped face near (x, y)` (or `target`) | A face is neither horizontal nor vertical: a chamfer, a taper, a countersink. v1 cannot cut that. |
+| `stock is not 2.5D: sloped face near (x, y)` | A face of the stock is neither horizontal nor vertical. Only the target may have sloped faces. |
+| `undercut: a sloped target face looks down near (x, y)` | A sloped face of the target faces downwards: an overhang, which cannot be cut from above. |
+| `undercut: target is not reachable from above near (x, y)` | Part of the target hangs over something lower, a sloped face included. |
 | `stock section is not closed near (x, y)` (or `target`) | The body is not a closed solid, or has a stray face; the position points at the opening. |
 | `target has material outside the stock near (x, y)` | The target is not inside the stock. Usually the two bodies are not overlapping in place. |
 | `target has material above the stock (target z max ..., stock z max ...)` (or `below`, with z min) | The target is taller than the stock, or sits lower; usually the bodies are not in place in Z. |
@@ -442,7 +475,8 @@ renders one frame at that moment and exits.
 
 ## What v1 does not do
 
-- No 3D surfaces, chamfers, fillets on the top edge or countersinks: only vertical walls.
+- Sloped faces are cut with the flat end of the tool only: no ball-nose tool, so a slope is left
+  slightly high beside a wall, and curved 3D surfaces are slow. No overhangs.
 - One flat-end cylindrical tool; no tool change and no V-bits.
 - No machining from both sides, no flipping the part.
 - No tabs or bridges to hold the part.
@@ -450,7 +484,7 @@ renders one frame at that moment and exits.
   waste has to be held.
 - No adaptive or trochoidal strategies, and no calculation of feeds and speeds: you give them.
 - Arcs (`G2`/`G3`) only for bores (through round holes of any size, blind round holes up to two
-  tool diameters); drilled holes are plunges, and every pocket wall and contour is straight `G1`
-  segments.
+  tool diameters); drilled holes are plunges, and every pocket wall, contour and slope is straight
+  `G1` segments.
 - It does not send the gcode to the machine, home it, probe or set work offsets. You load the
   file in your sender and zero the machine by hand.

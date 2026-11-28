@@ -17,34 +17,362 @@ static int cmp_double(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-/* Every triangle must be vertical or horizontal. Slivers (height below SLIVER of their longest edge,
-   such as a degenerate triangle whose vertices float rounding moved off a line) are ignored: their
-   normal is noise. */
-static bool check_25d_body(const Mesh *m, const char *role, Error *err)
+/* A target face this close to vertical (as the Z part of its unit normal: about 0.6 degrees) is a
+   wall: walls that end on a sloped face are tessellated a hair off vertical. */
+#define NZ_TARGET_WALL 1e-2
+
+typedef enum { FACE_SLIVER, FACE_FLAT, FACE_WALL, FACE_UP, FACE_DOWN } FaceKind;
+
+/* Slivers (height below SLIVER of their longest edge, such as a degenerate triangle whose vertices
+   float rounding moved off a line) have noise for a normal. In the stock everything that is not
+   vertical or horizontal within NZ_EPS is sloped. In the target a face within NZ_TARGET_WALL of
+   vertical is a wall, and an almost horizontal one that looks up is flat only while its own height
+   stays within the finishing precision: beyond that it is a shallow ramp. n_out (when not NULL) gets
+   the normal. */
+static FaceKind face_kind(const double *a, const double *b, const double *c, bool target, double n_out[3])
 {
-    for (int i = 0; i < m->nt; i++) {
-        const double *a = m->v[m->t[i][0]], *b = m->v[m->t[i][1]], *c = m->v[m->t[i][2]];
-        double u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
-        double w[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
-        double n[3] = { u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
-        double len = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-        double e2 = fmax(u[0] * u[0] + u[1] * u[1] + u[2] * u[2],
-                         fmax(w[0] * w[0] + w[1] * w[1] + w[2] * w[2],
-                              (c[0] - b[0]) * (c[0] - b[0]) + (c[1] - b[1]) * (c[1] - b[1]) + (c[2] - b[2]) * (c[2] - b[2])));
-        if (len <= SLIVER * e2) continue;          /* len / longest edge is the height */
-        double nz = fabs(n[2]) / len;
-        if (nz < NZ_EPS || nz > 1 - NZ_EPS) continue;
-        return fail(err, "%s is not 2.5D: sloped face near (%.3f, %.3f)", role,
-                    (a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3);
+    double u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+    double w[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+    double n[3] = { u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
+    double len = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    double e2 = fmax(u[0] * u[0] + u[1] * u[1] + u[2] * u[2],
+                     fmax(w[0] * w[0] + w[1] * w[1] + w[2] * w[2],
+                          (c[0] - b[0]) * (c[0] - b[0]) + (c[1] - b[1]) * (c[1] - b[1]) + (c[2] - b[2]) * (c[2] - b[2])));
+    if (n_out) { n_out[0] = n[0]; n_out[1] = n[1]; n_out[2] = n[2]; }
+    if (len <= SLIVER * e2) return FACE_SLIVER;          /* len / longest edge is the height */
+    double nz = fabs(n[2]) / len;
+    if (nz < (target ? NZ_TARGET_WALL : NZ_EPS)) return FACE_WALL;
+    if (nz > 1 - NZ_EPS) {
+        double lo = fmin(a[2], fmin(b[2], c[2])), hi = fmax(a[2], fmax(b[2], c[2]));
+        if (!target || n[2] < 0 || hi - lo <= FINISH_PRECISION) return FACE_FLAT;
+    }
+    return n[2] > 0 ? FACE_UP : FACE_DOWN;
+}
+
+typedef struct { SlopeTri *items; int count, cap; } TriList;
+
+static bool body_section_at(const Mesh *m, const char *role, double z, Shape *out, Error *err);
+
+/* The stock must be 2.5D. The target's sloped faces that look up are collected in `sloped`; one
+   that looks down cannot be reached by the cutter. The target's walls that are not quite vertical
+   are collected in `leaning`, and the Z of its horizontal faces in `flat_z`. */
+static bool check_faces(const MeshList *bodies, bool target, TriList *sloped, TriList *leaning, DoubleList *flat_z,
+                        Error *err)
+{
+    for (int k = 0; k < bodies->count; k++) {
+        const Mesh *m = &bodies->items[k];
+        for (int i = 0; i < m->nt; i++) {
+            const double *a = m->v[m->t[i][0]], *b = m->v[m->t[i][1]], *c = m->v[m->t[i][2]];
+            double n[3];
+            FaceKind kind = face_kind(a, b, c, target, n);
+            if (kind == FACE_FLAT && target) {
+                LIST_PUSH(flat_z, a[2]);
+                LIST_PUSH(flat_z, b[2]);
+                LIST_PUSH(flat_z, c[2]);
+            }
+            if (kind == FACE_WALL && target
+                && fabs(n[2]) >= NZ_EPS * sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])) {
+                SlopeTri t = { { { 0 } }, 0, 0, k };
+                memcpy(t.p[0], a, sizeof t.p[0]);
+                memcpy(t.p[1], b, sizeof t.p[1]);
+                memcpy(t.p[2], c, sizeof t.p[2]);
+                LIST_PUSH(leaning, t);
+            }
+            if (kind != FACE_UP && kind != FACE_DOWN) continue;
+            double x = (a[0] + b[0] + c[0]) / 3, y = (a[1] + b[1] + c[1]) / 3;
+            if (!target) return fail(err, "stock is not 2.5D: sloped face near (%.3f, %.3f)", x, y);
+            if (kind == FACE_DOWN)
+                return fail(err, "undercut: a sloped target face looks down near (%.3f, %.3f)", x, y);
+            SlopeTri t;
+            memcpy(t.p[0], a, sizeof t.p[0]);
+            memcpy(t.p[1], b, sizeof t.p[1]);
+            memcpy(t.p[2], c, sizeof t.p[2]);
+            t.body = k;
+            t.gx = -n[0] / n[2];
+            t.gy = -n[1] / n[2];
+            LIST_PUSH(sloped, t);
+        }
     }
     return true;
 }
 
-static bool check_25d(const MeshList *bodies, const char *role, Error *err)
+/* ---- sloped surfaces ---- */
+
+#define TRI_EPS 1e-6              /* mm: a point this far outside a triangle's edge is still on it */
+
+static bool tri_contains(const SlopeTri *t, double x, double y, double eps)
 {
-    for (int b = 0; b < bodies->count; b++)
-        if (!check_25d_body(&bodies->items[b], role, err)) return false;
+    for (int k = 0; k < 3; k++) {
+        const double *a = t->p[k], *b = t->p[(k + 1) % 3];
+        double ex = b[0] - a[0], ey = b[1] - a[1], len = hypot(ex, ey);
+        if (len > 0 && (ex * (y - a[1]) - ey * (x - a[0])) / len < -eps) return false;
+    }
     return true;
+}
+
+static double tri_z(const SlopeTri *t, double x, double y)
+{
+    return t->p[0][2] + t->gx * (x - t->p[0][0]) + t->gy * (y - t->p[0][1]);
+}
+
+bool surface_height_at(const SlopeSurface *s, double x, double y, double *z)
+{
+    bool found = false;
+    for (int i = 0; i < s->count; i++) {
+        const SlopeTri *t = &s->tri[i];
+        if (!tri_contains(t, x, y, TRI_EPS)) continue;
+        double h = tri_z(t, x, y);
+        if (!found || h > *z) *z = h;
+        found = true;
+    }
+    return found;
+}
+
+/* Over the part of a triangle under the disc, its plane is highest at a triangle vertex, where the
+   circle crosses an edge, or at the disc's own highest point. */
+double surface_tool_height(const SlopeSurface *s, double cx, double cy, double r)
+{
+    double best = -INFINITY, r2 = r * r;
+    for (int i = 0; i < s->count; i++) {
+        const SlopeTri *t = &s->tri[i];
+        double lo[2] = { INFINITY, INFINITY }, hi[2] = { -INFINITY, -INFINITY };
+        for (int k = 0; k < 3; k++) {
+            lo[0] = fmin(lo[0], t->p[k][0]); hi[0] = fmax(hi[0], t->p[k][0]);
+            lo[1] = fmin(lo[1], t->p[k][1]); hi[1] = fmax(hi[1], t->p[k][1]);
+        }
+        if (cx + r < lo[0] || cx - r > hi[0] || cy + r < lo[1] || cy - r > hi[1]) continue;
+        for (int k = 0; k < 3; k++) {
+            const double *a = t->p[k], *b = t->p[(k + 1) % 3];
+            double fx = a[0] - cx, fy = a[1] - cy;
+            if (fx * fx + fy * fy <= r2 && a[2] > best) best = a[2];
+            double dx = b[0] - a[0], dy = b[1] - a[1];
+            double A = dx * dx + dy * dy, B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - r2;
+            double disc = B * B - 4 * A * C;
+            if (A <= 0 || disc < 0) continue;
+            double q = sqrt(disc);
+            for (int root = 0; root < 2; root++) {
+                double u = (root ? -B + q : -B - q) / (2 * A);
+                if (u < 0 || u > 1) continue;
+                double z = a[2] + u * (b[2] - a[2]);
+                if (z > best) best = z;
+            }
+        }
+        double g = hypot(t->gx, t->gy);
+        if (g > 0) {
+            double x = cx + r * t->gx / g, y = cy + r * t->gy / g;
+            if (tri_contains(t, x, y, TRI_EPS)) {
+                double z = tri_z(t, x, y);
+                if (z > best) best = z;
+            }
+        }
+    }
+    return best;
+}
+
+static void surface_free(SlopeSurface *s)
+{
+    free(s->tri);
+    shape_free(&s->region);
+    memset(s, 0, sizeof *s);
+}
+
+/* The XY projection of the triangles whose Z range holds z (all of them when z is NAN). */
+static void project_triangles(const TriList *tris, double z, Shape *out)
+{
+    Mesh m;
+    memset(&m, 0, sizeof m);
+    memset(out, 0, sizeof *out);
+    m.v = malloc((size_t)(tris->count ? tris->count : 1) * 3 * sizeof *m.v);
+    m.t = malloc((size_t)(tris->count ? tris->count : 1) * sizeof *m.t);
+    if (!m.v || !m.t) abort();
+    for (int i = 0; i < tris->count; i++) {
+        const SlopeTri *t = &tris->items[i];
+        double lo = fmin(t->p[0][2], fmin(t->p[1][2], t->p[2][2])), hi = fmax(t->p[0][2], fmax(t->p[1][2], t->p[2][2]));
+        if (!isnan(z) && (z < lo || z > hi)) continue;
+        for (int k = 0; k < 3; k++) {
+            memcpy(m.v[m.nv + k], t->p[k], sizeof m.v[0]);
+            m.t[m.nt][k] = m.nv + k;
+        }
+        m.nv += 3;
+        m.nt++;
+    }
+    if (m.nt) shape_from_triangles_xy(&m, out);
+    mesh_free(&m);
+}
+
+/* Groups the sloped triangles into surfaces, one per connected piece of their XY projection. */
+static void build_surfaces(const TriList *sloped, Layers *out)
+{
+    if (sloped->count == 0) return;
+    Shape all;
+    ShapeList pieces;
+    project_triangles(sloped, NAN, &all);
+    shape_split(&all, &pieces);
+    shape_free(&all);
+    if (pieces.count == 0) { shapelist_free(&pieces); return; }
+
+    SlopeSurface *sf = calloc((size_t)pieces.count, sizeof *sf);
+    if (!sf) abort();
+    for (int i = 0; i < sloped->count; i++) {
+        const SlopeTri *t = &sloped->items[i];
+        double x = (t->p[0][0] + t->p[1][0] + t->p[2][0]) / 3, y = (t->p[0][1] + t->p[1][1] + t->p[2][1]) / 3;
+        int home = 0;
+        double best = INFINITY;
+        for (int k = 0; k < pieces.count && best > 0; k++) {
+            double d = shape_contains(&pieces.items[k], x, y) ? 0 : shape_boundary_distance(&pieces.items[k], x, y);
+            if (d < best) { best = d; home = k; }
+        }
+        SlopeSurface *s = &sf[home];
+        s->tri = realloc(s->tri, (size_t)(s->count + 1) * sizeof *s->tri);
+        if (!s->tri) abort();
+        s->tri[s->count++] = *t;
+    }
+    int n = 0;
+    for (int k = 0; k < pieces.count; k++) {
+        SlopeSurface *s = &sf[k];
+        if (s->count == 0) continue;
+        s->region = pieces.items[k];
+        memset(&pieces.items[k], 0, sizeof pieces.items[k]);     /* ownership moved */
+        s->z_min = INFINITY; s->z_max = -INFINITY;
+        for (int i = 0; i < s->count; i++)
+            for (int v = 0; v < 3; v++) {
+                s->z_min = fmin(s->z_min, s->tri[i].p[v][2]);
+                s->z_max = fmax(s->z_max, s->tri[i].p[v][2]);
+            }
+        sf[n++] = *s;
+    }
+    shapelist_free(&pieces);
+    out->surfaces = sf;
+    out->surface_count = n;
+}
+
+/* The part of the triangle where its plane is below z, as a fan of flat triangles appended to m. */
+static void add_part_below(Mesh *m, const SlopeTri *t, double z)
+{
+    double poly[4][2];
+    int n = 0;
+    for (int k = 0; k < 3; k++) {
+        const double *a = t->p[k], *b = t->p[(k + 1) % 3];
+        bool in_a = a[2] < z, in_b = b[2] < z;
+        if (in_a) { poly[n][0] = a[0]; poly[n][1] = a[1]; n++; }
+        if (in_a != in_b) {
+            double u = (z - a[2]) / (b[2] - a[2]);
+            poly[n][0] = a[0] + u * (b[0] - a[0]);
+            poly[n][1] = a[1] + u * (b[1] - a[1]);
+            n++;
+        }
+    }
+    for (int k = 1; k + 1 < n; k++) {
+        m->v = realloc(m->v, (size_t)(m->nv + 3) * sizeof *m->v);
+        m->t = realloc(m->t, (size_t)(m->nt + 1) * sizeof *m->t);
+        if (!m->v || !m->t) abort();
+        int idx[3] = { 0, k, k + 1 };
+        for (int j = 0; j < 3; j++) {
+            m->v[m->nv + j][0] = poly[idx[j]][0];
+            m->v[m->nv + j][1] = poly[idx[j]][1];
+            m->v[m->nv + j][2] = 0;
+            m->t[m->nt][j] = m->nv + j;
+        }
+        m->nv += 3;
+        m->nt++;
+    }
+}
+
+/* The flat fan of the parts of the surface's triangles of one body that lie below z. */
+static void parts_below(const SlopeSurface *sf, int body, double z, Shape *out)
+{
+    Mesh m;
+    memset(&m, 0, sizeof m);
+    memset(out, 0, sizeof *out);
+    for (int t = 0; t < sf->count; t++)
+        if (sf->tri[t].body == body) add_part_below(&m, &sf->tri[t], z);
+    if (m.nt) shape_from_triangles_xy(&m, out);
+    mesh_free(&m);
+}
+
+/* Looks for target material above each sloped surface, layer by layer.
+   - Material of the face's own body above it is an overhang: an error, as it is without a slope.
+     (Only an overhang that some Z level separates from the face is seen.)
+   - Material of another body standing on it means the face is inside the part there, not its top:
+     that place is taken out of the surface's region. A layer's material reaches the layer's top, so
+     the face counts as covered wherever it lies below that.
+   Surfaces left without a region are dropped. */
+static bool uncover_surfaces(Layers *l, const MeshList *target, double tol, Error *err)
+{
+    int n = 0;
+    bool ok = true;
+    for (int k = 0; k < l->surface_count; k++) {
+        SlopeSurface *sf = &l->surfaces[k];
+        Shape buried = { 0 };
+        for (int b = 0; ok && b < target->count; b++) {
+            bool mine = false;
+            for (int t = 0; t < sf->count && !mine; t++) mine = sf->tri[t].body == b;
+            if (!mine) continue;
+            for (int i = 0; ok && i < l->count; i++) {
+                const Layer *L = &l->items[i];
+                double mid = (L->z_top + L->z_bottom) / 2;
+                if (L->z_top - tol <= sf->z_min) continue;
+                Shape below, sec, over, solid;
+                parts_below(sf, b, mid - tol, &below);
+                if (!shape_is_empty(&below)) {
+                    ok = body_section_at(&target->items[b], "target", mid, &sec, err);
+                    if (ok) {
+                        shape_intersection(&below, &sec, &over);
+                        shape_open(&over, tol / 2, &solid);
+                        if (!shape_is_empty(&solid)) {
+                            double c[2];
+                            shape_centroid(&solid, c);
+                            ok = fail(err, "undercut: target is not reachable from above near (%.3f, %.3f)", c[0], c[1]);
+                        }
+                        shape_free(&sec); shape_free(&over); shape_free(&solid);
+                    }
+                }
+                shape_free(&below);
+                if (!ok || target->count < 2) continue;
+                parts_below(sf, b, L->z_top - tol, &below);
+                for (int c = 0; ok && c < target->count && !shape_is_empty(&below); c++) {
+                    if (c == b) continue;
+                    ok = body_section_at(&target->items[c], "target", mid, &sec, err);
+                    if (!ok) break;
+                    Shape u;
+                    shape_intersection(&below, &sec, &over);
+                    shape_union(&buried, &over, &u);
+                    shape_free(&sec); shape_free(&over); shape_free(&buried);
+                    buried = u;
+                }
+                shape_free(&below);
+            }
+        }
+        Shape solid;
+        shape_open(&buried, tol / 2, &solid);         /* where two outlines meet they differ by a hair */
+        shape_free(&buried);
+        if (ok && !shape_is_empty(&solid)) {
+            Shape rest;
+            shape_difference(&sf->region, &solid, &rest);
+            shape_free(&sf->region);
+            sf->region = rest;
+        }
+        shape_free(&solid);
+        if (ok && shape_area(&sf->region) <= 1e-6) { surface_free(sf); continue; }
+        l->surfaces[n++] = *sf;
+    }
+    l->surface_count = n;
+    return ok;
+}
+
+/* True when the point lies on one of the sloped surfaces. */
+static bool on_surface(const Layers *l, const double *v)
+{
+    for (int k = 0; k < l->surface_count; k++) {
+        const SlopeSurface *s = &l->surfaces[k];
+        if (v[2] < s->z_min - 1e-5 || v[2] > s->z_max + 1e-5) continue;
+        for (int i = 0; i < s->count; i++) {
+            const SlopeTri *t = &s->tri[i];
+            if (!tri_contains(t, v[0], v[1], TRI_EPS)) continue;
+            if (fabs(tri_z(t, v[0], v[1]) - v[2]) <= 1e-5 * (1 + hypot(t->gx, t->gy))) return true;
+        }
+    }
+    return false;
 }
 
 /* An endpoint that no other segment shares, for the error message; falls back to the first segment. */
@@ -128,8 +456,12 @@ static bool check_z_extent(const MeshList *stock, const MeshList *target, double
 }
 
 /* Layer boundaries, ascending: the stock's Z range plus every interior vertex Z of both meshes,
-   merged within tol. */
-static bool collect_levels(const MeshList *stock, const MeshList *target, double tol, DoubleList *levels, Error *err)
+   merged within tol. Target vertices lying on a sloped surface do not count (they would slice the
+   slope into steps), unless they belong to a horizontal face: a floor that only sloped faces
+   surround is still a level. The top of each surface counts, since the 2.5D features above it end
+   there. */
+static bool collect_levels(const MeshList *stock, const MeshList *target, const Layers *surfaces,
+                           const DoubleList *flat_z, double tol, DoubleList *levels, Error *err)
 {
     double smin[3], smax[3];
     meshlist_bounds(stock, smin, smax);
@@ -140,8 +472,18 @@ static bool collect_levels(const MeshList *stock, const MeshList *target, double
         for (int b = 0; b < ms[k]->count; b++)
             for (int i = 0; i < ms[k]->items[b].nv; i++) {
                 double z = ms[k]->items[b].v[i][2];
-                if (z > smin[2] + tol && z < smax[2] - tol) LIST_PUSH(&all, z);
+                if (!(z > smin[2] + tol && z < smax[2] - tol)) continue;
+                if (k == 1 && on_surface(surfaces, ms[k]->items[b].v[i])) continue;
+                LIST_PUSH(&all, z);
             }
+    for (int k = 0; k < surfaces->surface_count; k++) {
+        double z = surfaces->surfaces[k].z_max;
+        if (z > smin[2] + tol && z < smax[2] - tol) LIST_PUSH(&all, z);
+    }
+    for (int k = 0; k < flat_z->count; k++) {
+        double z = flat_z->items[k];
+        if (z > smin[2] + tol && z < smax[2] - tol) LIST_PUSH(&all, z);
+    }
     if (all.count) qsort(all.items, (size_t)all.count, sizeof *all.items, cmp_double);
     LIST_PUSH(levels, smin[2]);
     for (int i = 0; i < all.count; i++)
@@ -177,13 +519,16 @@ static bool difference_is_empty(const Shape *a, const Shape *b, double r, double
    (the corners that opening rounds stay within r of kept and are not counted). One warning per
    separate piece, at that piece's own position; a piece already reported at the same place by
    another layer is not repeated. Pieces too small to report one by one are reported together when
-   they add up. */
+   they add up; films thinner than the finishing precision are not counted at all. */
 static void report_ignored(const Shape *raw, const Shape *kept, double r, double tol, double z_bottom,
                            Layers *layers, IssueList *issues)
 {
-    Shape grown, lost;
+    Shape grown, all, lost;
     shape_offset(kept, r, &grown);
-    shape_difference(raw, &grown, &lost);
+    shape_difference(raw, &grown, &all);
+    /* A film thinner than the finishing precision is two tessellations of one curve, not a change. */
+    shape_open(&all, FINISH_PRECISION / 2, &lost);
+    shape_free(&all);
     if (shape_area(&lost) > IGNORED_AREA) {
         ShapeList pieces = { 0 };
         shape_split(&lost, &pieces);
@@ -247,6 +592,8 @@ void layers_free(Layers *l)
     }
     for (int i = 0; i < l->ignored_count; i++) shape_free(&l->ignored[i].region);
     free(l->ignored);
+    for (int i = 0; i < l->surface_count; i++) surface_free(&l->surfaces[i]);
+    free(l->surfaces);
     free(l->items);
     memset(l, 0, sizeof *l);
 }
@@ -257,17 +604,33 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
     memset(out, 0, sizeof *out);
     double tol = cfg->tolerance;
     double r = tol / 2;           /* opening radius: drops differences thinner than tol */
-    if (!check_25d(stock, "stock", err) || !check_25d(target, "target", err)) return false;
+    TriList sloped = { 0 }, leaning = { 0 };
+    DoubleList flat_z = { 0 };
+    if (!check_faces(stock, false, NULL, NULL, NULL, err)
+        || !check_faces(target, true, &sloped, &leaning, &flat_z, err)) {
+        free(sloped.items);
+        free(leaning.items);
+        free(flat_z.items);
+        return false;
+    }
     int stock_triangles = 0;
     for (int b = 0; b < stock->count; b++) stock_triangles += stock->items[b].nt;
-    if (stock_triangles == 0) return fail(err, "stock section is not closed near (0.000, 0.000)");
-    if (!check_z_extent(stock, target, tol, err)) return false;
+    if (stock_triangles == 0 || !check_z_extent(stock, target, tol, err)) {
+        free(sloped.items);
+        free(leaning.items);
+        free(flat_z.items);
+        if (stock_triangles == 0) return fail(err, "stock section is not closed near (0.000, 0.000)");
+        return false;
+    }
+    build_surfaces(&sloped, out);
+    free(sloped.items);
 
     DoubleList levels = { 0 };
-    bool ok = collect_levels(stock, target, tol, &levels, err);
+    bool ok = collect_levels(stock, target, out, &flat_z, tol, &levels, err);
+    free(flat_z.items);
     if (ok) {
         int n = levels.count - 1;
-        if (n < 1) { free(levels.items); return fail(err, "stock has no height"); }
+        if (n < 1) { free(levels.items); layers_free(out); return fail(err, "stock has no height"); }
         out->items = calloc((size_t)n, sizeof *out->items);
         if (!out->items) abort();
         out->count = n;
@@ -284,6 +647,36 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
         double mid = (L->z_top + L->z_bottom) / 2;
         ok = section_at(stock, "stock", mid, &L->stock, err) && section_at(target, "target", mid, &L->target, err);
     }
+    if (ok) ok = uncover_surfaces(out, target, tol, err);
+    for (int i = 0; ok && i < out->count; i++) {
+        Layer *L = &out->items[i];
+        double mid = (L->z_top + L->z_bottom) / 2;
+        /* Under the top of a sloped surface its whole region is target here: what lies between the
+           top and the slope is not removed layer by layer. */
+        for (int k = 0; ok && k < out->surface_count; k++) {
+            const SlopeSurface *sf = &out->surfaces[k];
+            if (L->z_top > sf->z_max + tol) continue;
+            Shape fill, u;
+            shape_intersection(&sf->region, &L->stock, &fill);
+            shape_union(&L->target, &fill, &u);
+            shape_free(&fill);
+            shape_free(&L->target);
+            L->target = u;
+        }
+        /* A wall that leans is target over its whole footprint, not just up to where this layer's
+           section happens to cross it: no film is left to remove between the two. */
+        if (ok && leaning.count) {
+            Shape foot, fill, u;
+            project_triangles(&leaning, mid, &foot);
+            shape_intersection(&foot, &L->stock, &fill);
+            shape_union(&L->target, &fill, &u);
+            shape_free(&foot);
+            shape_free(&fill);
+            shape_free(&L->target);
+            L->target = u;
+        }
+    }
+    free(leaning.items);
     double x = 0, y = 0;
     for (int i = 0; ok && i < out->count; i++) {
         ok = difference_is_empty(&out->items[i].target, &out->items[i].stock, r, &x, &y);

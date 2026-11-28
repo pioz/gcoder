@@ -14,6 +14,13 @@ void loop_free(Loop *l);
 void shape_add_walls(Mesh *m, Loop loop, double z0, double z1);
 /* Lower-left at the origin, z from 0 to thickness; holes are {x, y, diameter}. */
 Mesh shape_plate(double w, double d, double thickness, const double (*holes)[3], int nholes, int segments);
+/* A plate like shape_plate's, closed, with a ramp cut into its top: over x0..x1 the top rises from
+   z_low at the front edge (y = 0) to the full thickness at y = run. With x0 = 0 and x1 = w the ramp
+   is open at both sides; otherwise a vertical wall stands at each side that is inside the plate. */
+Mesh shape_ramp_plate(double w, double d, double thickness, double x0, double x1, double run, double z_low);
+/* A plate w wide in X whose top follows a profile in the YZ plane: n points {y, z} from the front
+   edge to the back edge, y increasing. Closed except for the bottom, which the sections do not need. */
+Mesh shape_profile_plate(double w, const double (*profile)[2], int n);
 void shape_translate(Mesh *m, double dx, double dy, double dz);
 /* Adds horizontal caps at the bottom and the top of a wall mesh, filled from its sections just
    inside its Z range, so that its XY projection is its footprint (the ledges of a stepped body are

@@ -22,7 +22,8 @@ typedef struct {
 double sim_grid_cells(const Layers *layers, double tool_radius);
 
 /* Each cell: z_top of the highest layer whose stock (or target) section contains the cell centre,
-   else floor. *out is overwritten. */
+   else floor. In the target map a cell on a sloped surface is lowered to the surface's Z at its
+   centre. *out is overwritten. */
 void heightmap_from_layers(const Layers *layers, bool target, double tool_radius, HeightMap *out);
 /* Independent check of the target map: rasterises `footprint` (the target bodies' own triangles
    projected on XY) on the map's grid and compares it with the cells above floor. True when they
@@ -44,7 +45,9 @@ bool sim_apply(HeightMap *h, const Segment *s, double fraction, double tool_radi
      tolerance + cell / 2 into the target from where the target is lower;
    - leftover: material above the target by more than tolerance, measured per piece as the largest
      distance from it to where the tool could have been at that depth (cleared correctly, or air):
-     ignored up to one cell, a warning up to cfg->max_residue + one cell, an error beyond. */
+     ignored up to one cell, a warning up to cfg->max_residue + one cell, an error beyond.
+   A target with a sloped surface has too many heights for exact distances everywhere: there the
+   distances are exact up to max_residue + 3 cells and anything farther counts as out of reach. */
 void sim_verify(const HeightMap *stock, const HeightMap *target, const SegmentList *segs,
                 double stock_bottom, const Config *cfg, HeightMap *result, IssueList *issues);
 
