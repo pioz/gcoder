@@ -366,10 +366,12 @@ changes is that the stock is not the same at every height.
 - **A through cut does not follow its outline through air.** At each depth only the stretches
   with material beside them are followed, and the tool comes down fast to just above the depth it
   reached before. (Pockets still start from the top of the material and may pass over gaps.)
-- **Passes start at the top of the material within the cutter's reach**, which may stand higher
-  than the feature's own, so that no pass takes more than `depth_per_pass` of it.
-- **`tool.flute_length` must cover the whole height of a cut**, from the highest material within
-  reach to the bottom of the cut, which on a tall part is easily more than the default 8 mm.
+- **Passes start at the top of the material the cutter can reach**, which may stand higher than
+  the feature's own, so that no pass takes more than `depth_per_pass` of it. Material that an
+  earlier feature has cleared away does not count.
+- **`tool.flute_length` must cover the whole height of a cut**: from the top of that material, or
+  of the part's wall right beside the cut if that is higher (the tool runs along it), down to the
+  bottom of the cut. On a tall part that is easily more than the default 8 mm.
 - Where a sloped face of the stock crosses a layer, the layer is as wide as the body gets in it:
   the tool keeps off the widest outline, and the cut passes run wherever there is material at
   any height of the layer.

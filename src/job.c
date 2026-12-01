@@ -101,6 +101,7 @@ bool job_run(const char *config_path, Job *job, Error *err)
     }
 
     features_order(&job->features, cfg);
+    if (!features_settle(&job->layers, &job->features, cfg, err)) goto failed;
     if (!toolpath_build(&job->layers, &job->features, &job->models.fixtures,
                         cfg, &job->toolpath, &job->issues, err))
         goto failed;
@@ -118,6 +119,7 @@ bool job_run(const char *config_path, Job *job, Error *err)
 failed:
     {
         /* the config and the warnings gathered so far outlive the failure */
+        if (job->layers.stock_is_3d) collapse_ignored(&job->issues);
         Config keep = job->cfg;
         IssueList issues = job->issues;
         memset(&job->issues, 0, sizeof job->issues);
