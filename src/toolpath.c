@@ -930,6 +930,8 @@ static void cut_slope(Emit *e, const Feature *f, int idx, const DoubleList *leve
 /* ---- through cuts in a 3D stock ---- */
 
 
+#define MATERIAL_EPS 0.01         /* mm: outline error accepted where a shape only says "material is here" */
+
 /* The index of the lowest layer whose top is above z: the tool tip at z has the material of the
    layers up to that one beside it. -1 when z is at or above the stock top. */
 static int layer_above(const Layers *layers, double z)
@@ -1012,7 +1014,11 @@ static void cut_contour_3d(Emit *e, const Layers *layers, const Feature *f, int 
         double a[2], b[2];
         shape_bounds(&L->cut, a, b);
         if (shape_is_empty(&L->cut) || a[0] > hi[0] || b[0] < lo[0] || a[1] > hi[1] || b[1] < lo[1]) continue;
-        shape_intersection(&L->cut, &own, &part[i]);
+        /* only used to tell where there is material: a coarse outline does, and is far cheaper to grow */
+        Shape raw;
+        shape_intersection(&L->cut, &own, &raw);
+        shape_simplify(&raw, MATERIAL_EPS, &part[i]);
+        shape_free(&raw);
     }
 
     /* depths: every depth_per_pass, plus the ledges that change the walls here */
@@ -1061,6 +1067,12 @@ static void cut_contour_3d(Emit *e, const Layers *layers, const Feature *f, int 
             shape_free(&material);
             material = u;
         }
+        if (!shape_is_empty(&material)) {
+            Shape coarse;
+            shape_simplify(&material, MATERIAL_EPS, &coarse);
+            shape_free(&material);
+            material = coarse;
+        }
         for (int j = k; j < levels.count && !shape_is_empty(&material); j++) {
             int g = j;
             while (g > 0 && wall[g] == wall[g - 1]) g--;       /* the depth that holds this outline */
@@ -1098,7 +1110,8 @@ static void cut_contour_3d(Emit *e, const Layers *layers, const Feature *f, int 
                 shape_free(&swept);
                 shape_free(&rest);
                 shape_free(&material);
-                material = solid;
+                shape_simplify(&solid, MATERIAL_EPS, &material);
+                shape_free(&solid);
             }
             seglist_free(&cut);
         }

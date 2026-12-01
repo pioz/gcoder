@@ -51,6 +51,8 @@ static FaceKind face_kind(const double *a, const double *b, const double *c, boo
 
 typedef struct { SlopeTri *items; int count, cap; } TriList;
 
+static void simplify_in_place(Shape *s);
+
 static bool body_section_at(const Mesh *m, const char *role, double z, Shape *out, Error *err);
 
 /* Squared distance from p to the triangle in space (Ericson, Real-Time Collision Detection 5.1.5). */
@@ -699,10 +701,9 @@ static void unite_into(Shape *acc, const Shape *more)
 static bool removal_of_3d_stock(Layers *l, double r, Error *err)
 {
     Shape all = { 0 }, raw;
-    for (int i = 0; i < l->count; i++) {
-        unite_into(&all, &l->items[i].cut);
-        unite_into(&l->stock_footprint, &l->items[i].stock);
-    }
+    for (int i = 0; i < l->count; i++) unite_into(&all, &l->items[i].cut);
+    /* every stock section is its layer's target and cut, but for films thinner than the tolerance */
+    shape_union(&all, &l->items[l->count - 1].keepout, &l->stock_footprint);
     shape_difference(&all, &l->items[l->count - 1].keepout, &raw);
     shape_open(&raw, r, &l->through);
     shape_free(&raw);
@@ -853,6 +854,7 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
         if (i == 0) shape_copy(&L->target, &L->keepout);
         else shape_union(&out->items[i - 1].keepout, &L->target, &L->keepout);
         if (!out->stock_is_3d) shape_copy(&L->cut, &L->removal);
+        else simplify_in_place(&L->cut);
     }
     if (ok && out->stock_is_3d) ok = removal_of_3d_stock(out, r, err);
     free(levels.items);
