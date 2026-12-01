@@ -38,6 +38,12 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
    down to the bottom of the cut. Does nothing for a 2.5D stock, where features_find has checked
    the flute against the stock top. */
 bool features_settle(const Layers *layers, FeatureList *ordered, const Config *cfg, Error *err);
+/* True when cutting the feature leaves nothing of the layer's material inside its region: a pocket,
+   a drill or a hole that one helix clears, down to its bottom. A contour only cuts a kerf. */
+bool feature_clears_layer(const Feature *f, const Layer *L, const Config *cfg);
+/* True when cutting the feature leaves nothing of the layer's material inside its region: a pocket,
+   a drill or a hole that one helix clears, down to its bottom. A contour only cuts a kerf. */
+bool feature_clears_layer(const Feature *f, const Layer *L, const Config *cfg);
 const char *feature_kind_name(FeatureKind k);     /* "drill" "bore" "contour" "pocket" "slope" */
 void features_free(FeatureList *f);
 

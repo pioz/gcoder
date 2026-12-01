@@ -7,6 +7,9 @@
 #define Z_EPS 1e-6               /* two Z levels closer than this are the same level */
 #define AREA_EPS 1e-6            /* mm^2: smaller overlaps are touching edges, not overlaps */
 #define APPROACH_HEIGHT 1.0      /* rapid descents stop this far above the stock top */
+#define REENTRY_HEIGHT 0.3       /* and this far above a depth the same feature has already cut (3D stock) */
+#define THIN_FIN 0.1             /* mm: a strip of material no wider than this is nothing to a cutter, however tall */
+#define MATERIAL_EPS 0.01        /* mm: outline error accepted where a shape only says "material is here" */
 
 typedef struct { double *items; int count, cap; } DoubleList;
 
@@ -145,6 +148,47 @@ static void enter(Emit *e, double x, double y, double z, int feature)
     }
     if (e->z > e->approach_z) rapid(e, x, y, e->approach_z);
     feed_to(e, x, y, z, feature);
+}
+
+/* To (x, y, z) at a place that is already clear down to z_clear (cut by the depths before when
+   cut_before, else never material): like enter(), but the rapid descent goes on to just above
+   z_clear. Only for a 3D stock: on a plate no rapid ever ends below the stock top. */
+static void enter_slot(Emit *e, double x, double y, double z, double z_clear, bool cut_before, int feature)
+{
+    if (x != e->x || y != e->y) {
+        retract(e);
+        rapid(e, x, y, e->tp->safe_z);
+    }
+    /* above a depth this feature cut itself the margin can be small: the machine repeats its own Z far
+       better than the model knows where the stock's surface is */
+    double stop = fmin(e->approach_z, z_clear + (cut_before ? REENTRY_HEIGHT : APPROACH_HEIGHT));
+    if (e->z > stop) rapid(e, x, y, stop);
+    feed_to(e, x, y, z, feature);
+}
+
+/* 3D stock: the layer's material to cut inside `within` that is still there when feature number idx
+   is cut: what the features before it have cleared away is left out. Simplified: it only says where
+   material is. */
+static void material_left(const Layer *L, const Shape *within, const FeatureList *ordered, int idx, const Config *cfg,
+                          Shape *out)
+{
+    Shape left;
+    shape_intersection(&L->cut, within, &left);
+    for (int j = 0; j < idx && !shape_is_empty(&left); j++) {
+        const Feature *e = &ordered->items[j];
+        if (!feature_clears_layer(e, L, cfg)) continue;
+        Shape gone, rest;
+        shape_offset(&e->region, cfg->tolerance, &gone);
+        shape_difference(&left, &gone, &rest);
+        shape_free(&gone);
+        shape_free(&left);
+        left = rest;
+    }
+    Shape solid;
+    shape_open(&left, cfg->tolerance / 2, &solid);       /* what the subtraction left along the edges */
+    shape_simplify(&solid, MATERIAL_EPS, out);
+    shape_free(&left);
+    shape_free(&solid);
 }
 
 /* Cutting levels from top down to bottom: one every `step`, the last exactly at bottom. */
@@ -433,8 +477,11 @@ static void cut_contour(Emit *e, const Feature *f, int idx, const DoubleList *le
 }
 
 /* Moves the tool from where it is to q at depth z inside a pocket: across the cleared floor when
-   the straight line stays among the allowed tool positions, else out through safe Z. */
-static void pocket_link(Emit *e, const Shape *allowed, const double q[2], double z, int idx, bool first)
+   the straight line stays among the allowed tool positions, else out through safe Z and back down;
+   with `fast` (a 3D stock) the descent is rapid as far as the depth before (z_clear), which the
+   whole pocket has been cleared to. */
+static void pocket_link(Emit *e, const Shape *allowed, const double q[2], double z, double z_clear, bool fast,
+                        bool cut_before, int idx, bool first)
 {
     double here[2] = { e->x, e->y };
     if (!first && segment_inside(allowed, here, q)) {
@@ -443,7 +490,20 @@ static void pocket_link(Emit *e, const Shape *allowed, const double q[2], double
         return;
     }
     retract(e);
-    enter(e, q[0], q[1], z, idx);
+    if (fast) enter_slot(e, q[0], q[1], z, z_clear, cut_before, idx);
+    else enter(e, q[0], q[1], z, idx);
+}
+
+/* True when the ring, followed by the cutter, passes material: `grown` is the material grown by a
+   tool radius. */
+static bool ring_meets(const Ring *ring, const Shape *grown)
+{
+    Shape one = { (Ring *)ring, 1, 1 };
+    PolylineList pieces;
+    shape_clip_rings(&one, grown, &pieces);
+    bool meets = pieces.count > 0;
+    polylinelist_free(&pieces);
+    return meets;
 }
 
 /* At every depth: the offsets of the allowed tool-centre area from the innermost outwards, then its
@@ -452,9 +512,12 @@ static void pocket_link(Emit *e, const Shape *allowed, const double q[2], double
    a tool radius to the keepout. Empty space counts so that a region narrower than the tool beside
    it, such as a counterbore around a hole the stock already has, is still cut. The region is grown
    by the tolerance before the rest of the stock is taken away, because its edge follows the stock's
-   only within the tolerance. */
-static void cut_pocket(Emit *e, const Feature *f, int idx, const DoubleList *levels)
+   only within the tolerance.
+   In a 3D stock the material is not at every height: at each depth the rings that pass none of it
+   (between this depth and the one before) are left out. */
+static void cut_pocket(Emit *e, const Layers *layers, const FeatureList *ordered, int idx, const DoubleList *levels)
 {
+    const Feature *f = &ordered->items[idx];
     const Config *cfg = e->cfg;
     double r = tool_radius(cfg), step = cfg->stepover * cfg->tool_diameter;
     Shape grown, c0, near, own, other, reachable;
@@ -483,12 +546,35 @@ static void cut_pocket(Emit *e, const Feature *f, int idx, const DoubleList *lev
     /* Shape rings keep their inside on the left, so the walls (and islands) are on the right: climb as is. */
     bool reverse = cfg->direction != DIR_CLIMB;
     bool first = true;
+    Shape within;                   /* 3D stock: where material matters to this pocket */
+    memset(&within, 0, sizeof within);
+    if (layers->stock_is_3d) shape_offset(&f->region, cfg->tool_diameter + cfg->tolerance, &within);
     for (int lv = 0; lv < levels->count; lv++) {
-        double z = levels->items[lv];
+        double z = levels->items[lv], z_prev = lv ? levels->items[lv - 1] : f->z_top;
+        Shape grown;                /* 3D stock: the material of this depth, grown by the tool radius */
+        memset(&grown, 0, sizeof grown);
+        if (layers->stock_is_3d) {
+            Shape material = { 0 };
+            for (int i = 0; i < layers->count; i++) {
+                const Layer *L = &layers->items[i];
+                if (L->z_top <= z + Z_EPS || L->z_bottom >= z_prev - Z_EPS || shape_is_empty(&L->cut)) continue;
+                Shape part, u;
+                material_left(L, &within, ordered, idx, cfg, &part);
+                shape_union(&material, &part, &u);
+                shape_free(&part);
+                shape_free(&material);
+                material = u;
+            }
+            shape_offset(&material, r + cfg->tolerance, &grown);
+            shape_free(&material);
+            if (shape_is_empty(&grown)) continue;      /* nothing to cut at this depth */
+        }
         for (int s = 0; s < stages.count; s++) {
             const Shape *st = &stages.items[s];
             bool *done = calloc((size_t)st->count, sizeof *done);
             if (!done) abort();
+            for (int i = 0; layers->stock_is_3d && i < st->count; i++)
+                if (!ring_meets(&st->items[i], &grown)) done[i] = true;
             for (int left = st->count; left > 0; left--) {
                 int best = -1, edge = 0;
                 double best_d = INFINITY, q[2] = { 0, 0 };
@@ -504,15 +590,17 @@ static void cut_pocket(Emit *e, const Feature *f, int idx, const DoubleList *lev
                 const Ring *ring = &st->items[best];
                 Loop l = loop_copy(ring->xy, ring->n, reverse);
                 if (reverse) edge = ring->n - 2 - edge < 0 ? ring->n - 1 : ring->n - 2 - edge;
-                pocket_link(e, &c0, q, z, idx, first);
+                pocket_link(e, &c0, q, z, z_prev, layers->stock_is_3d, lv > 0, idx, first);
                 first = false;
                 cut_loop(e, &l, edge, q, idx);
                 free(l.xy);
             }
             free(done);
         }
+        shape_free(&grown);
     }
     retract(e);
+    shape_free(&within);
     for (int s = 0; s < stages.count; s++) shape_free(&stages.items[s]);
     free(stages.items);
 }
@@ -930,8 +1018,6 @@ static void cut_slope(Emit *e, const Feature *f, int idx, const DoubleList *leve
 /* ---- through cuts in a 3D stock ---- */
 
 
-#define MATERIAL_EPS 0.01         /* mm: outline error accepted where a shape only says "material is here" */
-
 /* The index of the lowest layer whose top is above z: the tool tip at z has the material of the
    layers up to that one beside it. -1 when z is at or above the stock top. */
 static int layer_above(const Layers *layers, double z)
@@ -941,22 +1027,10 @@ static int layer_above(const Layers *layers, double z)
     return li;
 }
 
-/* To (x, y, z) on an outline whose slot is already clear down to z_clear (cut by the depths before,
-   or never material): like enter(), but the rapid descent goes on to APPROACH_HEIGHT above z_clear. */
-static void enter_slot(Emit *e, double x, double y, double z, double z_clear, int feature)
-{
-    if (x != e->x || y != e->y) {
-        retract(e);
-        rapid(e, x, y, e->tp->safe_z);
-    }
-    double stop = fmin(e->approach_z, z_clear + APPROACH_HEIGHT);
-    if (e->z > stop) rapid(e, x, y, stop);
-    feed_to(e, x, y, z, feature);
-}
-
 /* Cuts one piece of an outline at depth z and records it in `cut`. A closed piece starts in the
    middle of its longest edge. */
-static void cut_piece(Emit *e, const Polyline *p, bool reverse, double z, double z_clear, int idx, SegList *cut)
+static void cut_piece(Emit *e, const Polyline *p, bool reverse, double z, double z_clear, bool cut_before, int idx,
+                      SegList *cut)
 {
     Loop l = loop_copy(p->xy, p->n, reverse);
     if (l.n >= 2) {
@@ -964,10 +1038,10 @@ static void cut_piece(Emit *e, const Polyline *p, bool reverse, double z, double
             int edge = 0;
             double q[2] = { l.xy[0], l.xy[1] };
             loop_longest_edge_middle(&l, &edge, q);
-            enter_slot(e, q[0], q[1], z, z_clear, idx);
+            enter_slot(e, q[0], q[1], z, z_clear, cut_before, idx);
             cut_loop(e, &l, edge, q, idx);
         } else {
-            enter_slot(e, l.xy[0], l.xy[1], z, z_clear, idx);
+            enter_slot(e, l.xy[0], l.xy[1], z, z_clear, cut_before, idx);
             for (int i = 1; i < l.n; i++) feed_to(e, l.xy[2 * i], l.xy[2 * i + 1], e->z, idx);
         }
         for (int i = 0; i + (p->closed ? 0 : 1) < l.n; i++) {
@@ -989,8 +1063,9 @@ static void cut_piece(Emit *e, const Polyline *p, bool reverse, double z, double
    outline will pass through is cleared at this depth as well, so that no pass ever takes more than
    depth_per_pass. Extra depths are added where the target has a horizontal face beside the cut: the
    pass that ends on a ledge is exactly at its height. */
-static void cut_contour_3d(Emit *e, const Layers *layers, const Feature *f, int idx)
+static void cut_contour_3d(Emit *e, const Layers *layers, const FeatureList *ordered, int idx)
 {
+    const Feature *f = &ordered->items[idx];
     const Config *cfg = e->cfg;
     double r = tool_radius(cfg), tol = cfg->tolerance;
     Shape near, own;
@@ -1015,10 +1090,7 @@ static void cut_contour_3d(Emit *e, const Layers *layers, const Feature *f, int 
         shape_bounds(&L->cut, a, b);
         if (shape_is_empty(&L->cut) || a[0] > hi[0] || b[0] < lo[0] || a[1] > hi[1] || b[1] < lo[1]) continue;
         /* only used to tell where there is material: a coarse outline does, and is far cheaper to grow */
-        Shape raw;
-        shape_intersection(&L->cut, &own, &raw);
-        shape_simplify(&raw, MATERIAL_EPS, &part[i]);
-        shape_free(&raw);
+        material_left(L, &own, ordered, idx, cfg, &part[i]);
     }
 
     /* depths: every depth_per_pass, plus the ledges that change the walls here */
@@ -1084,9 +1156,13 @@ static void cut_contour_3d(Emit *e, const Layers *layers, const Feature *f, int 
             int g = outline[j];                              /* the depth that holds this outline */
             if (j > k && g <= k) continue;                     /* the same outline as this depth's */
             if (j > k && g != j) continue;                     /* already done at the depth that holds it */
+            /* This depth's own outline is followed wherever material is within the cutter's reach. A
+               deeper one runs a hair further out, mostly through the kerf just cut: it is followed
+               only where the cutter would take more than a fin off what is left. The fin goes with
+               the deeper pass. */
             Shape clip;
             PolylineList pieces;
-            shape_offset(&material, r + tol, &clip);
+            shape_offset(&material, j == k ? r + tol : r - THIN_FIN, &clip);
             shape_clip_rings(&grown[g], &clip, &pieces);
             shape_free(&clip);
             SegList cut = { 0 };
@@ -1104,7 +1180,7 @@ static void cut_contour_3d(Emit *e, const Layers *layers, const Feature *f, int 
                 }
                 if (best < 0) break;
                 done[best] = true;
-                cut_piece(e, &pieces.items[best], reverse, z, z_prev, idx, &cut);
+                cut_piece(e, &pieces.items[best], reverse, z, z_prev, k > 0, idx, &cut);
             }
             free(done);
             polylinelist_free(&pieces);
@@ -1219,9 +1295,9 @@ bool toolpath_build(const Layers *layers, const FeatureList *ordered, const Mesh
         case FEAT_DRILL: cut_drill(&e, f, i, &levels); break;
         case FEAT_BORE: cut_bore(&e, f, i, &levels); break;
         case FEAT_CONTOUR:
-            if (layers->stock_is_3d) cut_contour_3d(&e, layers, f, i); else cut_contour(&e, f, i, &levels);
+            if (layers->stock_is_3d) cut_contour_3d(&e, layers, ordered, i); else cut_contour(&e, f, i, &levels);
             break;
-        case FEAT_POCKET: cut_pocket(&e, f, i, &levels); break;
+        case FEAT_POCKET: cut_pocket(&e, layers, ordered, i, &levels); break;
         case FEAT_SLOPE: cut_slope(&e, f, i, &levels); break;
         }
         retract(&e);

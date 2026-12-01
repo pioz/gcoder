@@ -747,6 +747,9 @@ static bool removal_of_3d_stock(Layers *l, double r, Error *err)
     simplify_in_place(&l->through);
     simplify_in_place(&l->stock_footprint);
 
+    /* the keepouts are final here (each was built on the one above it): simplified once, they make
+       the test below, and everything after, far cheaper */
+    for (int i = 0; i < l->count; i++) simplify_in_place(&l->items[i].keepout);
     Shape below = { 0 };
     bool ok = true;
     for (int i = l->count - 1; ok && i >= 0; i--) {
@@ -766,8 +769,6 @@ static bool removal_of_3d_stock(Layers *l, double r, Error *err)
         simplify_in_place(&L->removal);
     }
     shape_free(&below);
-    /* the keepouts last: each was built on the one above it */
-    for (int i = 0; i < l->count; i++) simplify_in_place(&l->items[i].keepout);
     return ok;
 }
 
