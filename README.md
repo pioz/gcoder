@@ -130,10 +130,11 @@ above the tallest of them.
 
 ### Model rules
 
-- The **stock is 2.5D with vertical walls**: every face horizontal or vertical (within a fraction
-  of a degree). Otherwise: `stock is not 2.5D: sloped face near (x, y)`. Vertical rounds such
-  as a rounded corner of the outline are fine.
-- The **target** may also have **sloped faces that look up**: a ramp, a chamfer, a taper. They are
+- The **stock** is usually **2.5D with vertical walls**: every face horizontal or vertical (within
+  a fraction of a degree), like a plate. It may also be a **3D body**, with sloped faces, hollows
+  and overhangs: a moulded part to be trimmed, for instance (see "A 3D stock" below).
+- The sloped faces the **target** shares with the stock are left alone. Its **other sloped faces
+  must look up**: a ramp, a chamfer, a taper. They are
   cut as `slope` features (see below). A sloped face that looks down is an overhang the cutter
   cannot reach: `undercut: a sloped target face looks down near (x, y)`. Walls stay vertical; a
   wall within about half a degree of vertical counts as vertical and is kept over its whole
@@ -347,6 +348,45 @@ surface under it and never cuts into the part. What that means in practice:
   step above a slope is cut first as usual, and the slope starts from there.
 - Holes through a slope are bored first and the passes then run over them.
 
+### A 3D stock
+
+The stock may be a 3D body instead of a plate: a moulded chassis to be trimmed, drilled or
+relieved. The cuts themselves are the usual ones, with vertical walls and flat floors; what
+changes is that the stock is not the same at every height.
+
+- **Faces the target shares with the stock are not machined**, sloped or not, looking up or down.
+  A face of the target counts as shared when it lies within `cut.tolerance` of the stock's faces.
+- **A cut that goes all the way** (a trim, a hole, a slot: nothing of the target under it at any
+  height) is one `contour`, `bore` or `drill`, from the highest material to cut to
+  `through_extra` below the lowest, wherever the stock's own top and bottom are. The outline
+  followed at each depth is that of the target **above the tool tip**: a part of the target that
+  ends lower down is no wall higher up, so a thin skin beside it can still be cut off. Extra
+  passes are added at the height of the target's horizontal faces beside the cut.
+- **A through cut does not follow its outline through air.** At each depth only the stretches
+  with material beside them are followed, and the tool comes down fast to just above the depth it
+  reached before. (Pockets still start from the top of the material and may pass over gaps.)
+- **Passes start at the top of the material within the cutter's reach**, which may stand higher
+  than the feature's own, so that no pass takes more than `depth_per_pass` of it.
+- **`tool.flute_length` must cover the whole height of a cut**, from the highest material within
+  reach to the bottom of the cut, which on a tall part is easily more than the default 8 mm.
+- Where a sloped face of the stock crosses a layer, the layer is as wide as the body gets in it:
+  the tool keeps off the widest outline, and the cut passes run wherever there is material at
+  any height of the layer.
+- The summary says `3D stock: N Z levels` when the stock is taken as 3D.
+- **Verification knows the hollows.** When a cut breaks through into a cavity of the stock, the
+  simulated surface drops to the material below it.
+- **Material to cut that lies under the target** cannot be reached:
+  `undercut: material to cut lies under the part near (x, y)`.
+- Stock and target seldom share the tessellation of a curved face, so a 3D stock gives hundreds of
+  differences thinner than the tolerance. Past ten they are reported as one warning.
+
+Planning takes longer than for a plate (tens of seconds for a body with a few hundred Z levels),
+and so does the cut: a 2 mm tool taking 0.5 mm at a time around a tall part is slow.
+
+Limits: a floor that is not flat (material removed down to a curved face of the stock) is cut in
+steps, one feature per level. Sloped faces of the target's own on a 3D stock have not been tried:
+the run warns about it. The simulation holds 12 more bytes per hollow under each cell.
+
 A drill, or a bore of at most two tool diameters, is cleared completely. A through hole wider than
 that, and any through window, is **contoured, not cleared**: the tool follows the edge and the
 waste falls out as one loose piece on the last pass. The summary warns
@@ -399,7 +439,7 @@ gcode file, and the program is still produced, so read each one before you cut.
 | `config: 'output' (...) is the config file itself`, `config: 'output' (...) is the model file ...` | The output would overwrite an input. |
 | `no body matches stock "..."; available: ...` | A name in the config is not in the 3MF. The message lists what is. (The same for `target` and `fixture`.) |
 | `3MF components are not supported ...` | Export bodies, not components. |
-| `stock is not 2.5D: sloped face near (x, y)` | A face of the stock is neither horizontal nor vertical. Only the target may have sloped faces. |
+| `undercut: material to cut lies under the part near (x, y)` | 3D stock: something to remove sits under a part of the target that stays. |
 | `undercut: a sloped target face looks down near (x, y)` | A sloped face of the target faces downwards: an overhang, which cannot be cut from above. |
 | `undercut: target is not reachable from above near (x, y)` | Part of the target hangs over something lower, a sloped face included. |
 | `stock section is not closed near (x, y)` (or `target`) | The body is not a closed solid, or has a stray face; the position points at the opening. |

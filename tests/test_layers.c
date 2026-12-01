@@ -108,16 +108,79 @@ static void add_triangle(Mesh *m, double tri[3][3])
     m->nv += 3;
 }
 
-TEST(sloped_stock_is_not_25d)
+static const double GROOVE[6][2] = { { 0, 3 }, { 4, 3 }, { 8, 1 }, { 12, 1 }, { 16, 3 }, { 20, 3 } };
+
+/* A stock with sloped faces is a 3D body. The target is the same body cut shorter: its sloped faces
+   are the stock's own, so they are no surfaces to machine, and what is cut off is one through cut,
+   the same in every layer although the material in it is not. */
+TEST(trimmed_3d_stock_is_one_through_cut)
 {
-    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
-    double sloped[3][3] = { { 10, 10, 0 }, { 20, 10, 0 }, { 10, 20, 3 } };
-    add_triangle(&stock, sloped);
+    Mesh stock = shape_profile_plate(40, GROOVE, 6), target = shape_profile_plate(30, GROOVE, 6);
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    bool ok = layers_build_one(&stock, &target, &cfg, &l, &err);
+    if (!ok) fprintf(stderr, "%s\n", err.msg);
+    CHECK(ok);
+    CHECK(l.stock_is_3d);
+    CHECK(l.surface_count == 0);
+    CHECK(l.count == 2);
+    if (ok && l.count == 2) {
+        CHECK_NEAR(shape_area(&l.through), 10 * 20, 0.01);
+        CHECK_NEAR(shape_area(&l.stock_footprint), 40 * 20, 0.01);
+        /* above the groove's bottom there is no material in the groove, but the cut is the same */
+        CHECK_NEAR(shape_area(&l.items[0].cut), 10 * 20 - 10 * 4, 0.01);    /* all but the groove at its narrowest */
+        CHECK_NEAR(shape_area(&l.items[0].removal), 10 * 20, 0.01);
+        CHECK_NEAR(shape_area(&l.items[1].cut), 10 * 20, 0.01);
+        CHECK_NEAR(shape_area(&l.items[1].removal), 10 * 20, 0.01);
+    }
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+/* A ramp with no vertex between its foot and its top is one layer, however tall. The layer's
+   sections are the widest the body gets in it (here: at its bottom, where the ramp starts), not
+   the outline at mid height, which would leave half the ramp out of the target. */
+TEST(thick_layer_of_a_3d_stock_holds_the_whole_slope)
+{
+    Mesh stock = shape_ramp_plate(60, 30, 12, 0, 60, 30, 2), target = shape_ramp_plate(50, 30, 12, 0, 50, 30, 2);
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    bool ok = layers_build_one(&stock, &target, &cfg, &l, &err);
+    if (!ok) fprintf(stderr, "%s\n", err.msg);
+    CHECK(ok && l.stock_is_3d && l.count == 2);
+    if (ok && l.count == 2) {
+        CHECK_NEAR(l.items[0].z_bottom, 2, 1e-9);
+        CHECK_NEAR(shape_area(&l.items[0].target), 50 * 30, 0.05);
+        CHECK_NEAR(shape_area(&l.items[0].stock), 60 * 30, 0.05);
+        CHECK_NEAR(shape_area(&l.items[0].cut), 10 * 30, 0.05);
+        CHECK_NEAR(shape_area(&l.items[0].keepout), 50 * 30, 0.05);
+    }
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+/* A 2.5D stock is not 3D, whatever the target. */
+TEST(flat_stock_is_not_3d)
+{
+    Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_ramp_plate(60, 30, 3, 0, 60, 12, 1);
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
+    CHECK(!l.stock_is_3d);
+    CHECK(shape_is_empty(&l.through));
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+/* Material to cut under a part of the target that stays: not reachable. The stock is a grooved
+   plate; the target keeps a slab over the groove's end and drops the plate below it. */
+TEST(cut_under_the_target_of_a_3d_stock_is_undercut)
+{
+    Mesh stock = shape_profile_plate(40, GROOVE, 6), target = shape_profile_plate(30, GROOVE, 6);
+    Loop slab = loop_rect(30, 0, 40, 4);
+    shape_add_walls(&target, slab, 2, 3);
+    loop_free(&slab);
     Config cfg = make_cfg();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
-    CHECK_CONTAINS(err.msg, "stock is not 2.5D");
-    CHECK_CONTAINS(err.msg, "sloped face near");
+    CHECK_CONTAINS(err.msg, "undercut: material to cut lies under the part near");
     CHECK(l.count == 0);
     mesh_free(&stock); mesh_free(&target);
 }
@@ -421,7 +484,10 @@ int main(void)
     RUN(blind_pocket_gives_two_layers);
     RUN(different_tessellation_is_not_removal);
     RUN(negative_coordinates);
-    RUN(sloped_stock_is_not_25d);
+    RUN(trimmed_3d_stock_is_one_through_cut);
+    RUN(thick_layer_of_a_3d_stock_holds_the_whole_slope);
+    RUN(flat_stock_is_not_3d);
+    RUN(cut_under_the_target_of_a_3d_stock_is_undercut);
     RUN(target_face_looking_down_is_undercut);
     RUN(ramp_is_a_surface_not_layers);
     RUN(flat_floor_between_slopes_is_a_level);

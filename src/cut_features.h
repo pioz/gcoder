@@ -19,7 +19,11 @@ typedef struct {
 } Feature;
 typedef struct { Feature *items; int count, cap; } FeatureList;
 
-/* Turns the layers' removal regions into features, and each sloped surface into a slope: its
+/* With a 3D stock (layers->stock_is_3d) a feature's Z range is that of the material to cut in its
+   region, and `through` means the target has nothing under it at any height: the cut ends
+   through_extra below the lowest material, wherever the stock's own bottom is.
+
+   Turns the layers' removal regions into features, and each sloped surface into a slope: its
    region is the surface's footprint on the stock, z_top the top of the surface and z_bottom its
    lowest point, its keepout the target material that stands above that lowest point around it.
    Slopes point into `layers`, which must outlive the list. Errors: a circular hole smaller than the

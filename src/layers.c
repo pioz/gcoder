@@ -17,16 +17,16 @@ static int cmp_double(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-/* A target face this close to vertical (as the Z part of its unit normal: about 0.6 degrees) is a
-   wall: walls that end on a sloped face are tessellated a hair off vertical. */
+/* A face this close to vertical (as the Z part of its unit normal: about 0.6 degrees) is a wall:
+   walls that end on a sloped face are tessellated a hair off vertical. */
 #define NZ_TARGET_WALL 1e-2
 
 typedef enum { FACE_SLIVER, FACE_FLAT, FACE_WALL, FACE_UP, FACE_DOWN } FaceKind;
 
 /* Slivers (height below SLIVER of their longest edge, such as a degenerate triangle whose vertices
-   float rounding moved off a line) have noise for a normal. In the stock everything that is not
-   vertical or horizontal within NZ_EPS is sloped. In the target a face within NZ_TARGET_WALL of
-   vertical is a wall, and an almost horizontal one that looks up is flat only while its own height
+   float rounding moved off a line) have noise for a normal. A face within NZ_TARGET_WALL of vertical
+   is a wall. In the stock everything else that is not horizontal within NZ_EPS is sloped. In the
+   target an almost horizontal face that looks up is flat only while its own height
    stays within the finishing precision: beyond that it is a shallow ramp. n_out (when not NULL) gets
    the normal. */
 static FaceKind face_kind(const double *a, const double *b, const double *c, bool target, double n_out[3])
@@ -41,7 +41,7 @@ static FaceKind face_kind(const double *a, const double *b, const double *c, boo
     if (n_out) { n_out[0] = n[0]; n_out[1] = n[1]; n_out[2] = n[2]; }
     if (len <= SLIVER * e2) return FACE_SLIVER;          /* len / longest edge is the height */
     double nz = fabs(n[2]) / len;
-    if (nz < (target ? NZ_TARGET_WALL : NZ_EPS)) return FACE_WALL;
+    if (nz < NZ_TARGET_WALL) return FACE_WALL;
     if (nz > 1 - NZ_EPS) {
         double lo = fmin(a[2], fmin(b[2], c[2])), hi = fmax(a[2], fmax(b[2], c[2]));
         if (!target || n[2] < 0 || hi - lo <= FINISH_PRECISION) return FACE_FLAT;
@@ -51,13 +51,69 @@ static FaceKind face_kind(const double *a, const double *b, const double *c, boo
 
 typedef struct { SlopeTri *items; int count, cap; } TriList;
 
+static void simplify_in_place(Shape *s);
+
 static bool body_section_at(const Mesh *m, const char *role, double z, Shape *out, Error *err);
 
-/* The stock must be 2.5D. The target's sloped faces that look up are collected in `sloped`; one
-   that looks down cannot be reached by the cutter. The target's walls that are not quite vertical
-   are collected in `leaning`, and the Z of its horizontal faces in `flat_z`. */
-static bool check_faces(const MeshList *bodies, bool target, TriList *sloped, TriList *leaning, DoubleList *flat_z,
-                        Error *err)
+/* Squared distance from p to the triangle in space (Ericson, Real-Time Collision Detection 5.1.5). */
+static double point_tri_dist2(const double p[3], const SlopeTri *t)
+{
+    const double *a = t->p[0], *b = t->p[1], *c = t->p[2];
+    double ab[3], ac[3], ap[3], bp[3], cp[3], q[3];
+    for (int k = 0; k < 3; k++) {
+        ab[k] = b[k] - a[k]; ac[k] = c[k] - a[k];
+        ap[k] = p[k] - a[k]; bp[k] = p[k] - b[k]; cp[k] = p[k] - c[k];
+    }
+#define DOT(u, v) ((u)[0] * (v)[0] + (u)[1] * (v)[1] + (u)[2] * (v)[2])
+    double d1 = DOT(ab, ap), d2 = DOT(ac, ap), d3 = DOT(ab, bp), d4 = DOT(ac, bp), d5 = DOT(ab, cp), d6 = DOT(ac, cp);
+    double vc = d1 * d4 - d3 * d2, vb = d5 * d2 - d1 * d6, va = d3 * d6 - d5 * d4;
+    double v = 0, w = 0;                                  /* q = a + v ab + w ac */
+    if (d1 <= 0 && d2 <= 0) { v = 0; w = 0; }
+    else if (d3 >= 0 && d4 <= d3) { v = 1; w = 0; }
+    else if (vc <= 0 && d1 >= 0 && d3 <= 0) { v = d1 / (d1 - d3); w = 0; }
+    else if (d6 >= 0 && d5 <= d6) { v = 0; w = 1; }
+    else if (vb <= 0 && d2 >= 0 && d6 <= 0) { v = 0; w = d2 / (d2 - d6); }
+    else if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); v = 1 - w; }
+    else { double den = va + vb + vc; v = vb / den; w = vc / den; }
+    for (int k = 0; k < 3; k++) q[k] = a[k] + v * ab[k] + w * ac[k] - p[k];
+    return DOT(q, q);
+#undef DOT
+}
+
+/* True when the triangle a-b-c lies on the faces in `surface`: its corners and its middle are all
+   within eps of one of them. A face the target shares with the stock is such a triangle, whatever
+   the two tessellations look like. */
+static bool lies_on(const TriList *surface, const double *a, const double *b, const double *c, double eps)
+{
+    double pts[4][3];
+    for (int k = 0; k < 3; k++) {
+        pts[0][k] = a[k]; pts[1][k] = b[k]; pts[2][k] = c[k];
+        pts[3][k] = (a[k] + b[k] + c[k]) / 3;
+    }
+    for (int i = 0; i < 4; i++) {
+        bool found = false;
+        for (int s = 0; s < surface->count && !found; s++) {
+            const SlopeTri *t = &surface->items[s];
+            bool near = true;
+            for (int k = 0; k < 3 && near; k++) {
+                double lo = fmin(t->p[0][k], fmin(t->p[1][k], t->p[2][k])), hi = fmax(t->p[0][k], fmax(t->p[1][k], t->p[2][k]));
+                near = pts[i][k] >= lo - eps && pts[i][k] <= hi + eps;
+            }
+            found = near && point_tri_dist2(pts[i], t) <= eps * eps;
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+
+/* Sorts out the faces that are neither horizontal nor vertical.
+   Stock: they are collected in `sloped`, whichever way they look (a 3D stock).
+   Target: a face lying on the stock's sloped faces (`shared`, within eps) was there before and is
+   left alone. Of the others, those that look up are collected in `sloped`; one that looks down
+   cannot be reached by the cutter. The walls that are not quite vertical are collected in `leaning`,
+   and the Z of the horizontal faces in `flat_z`. */
+static bool check_faces(const MeshList *bodies, bool target, const TriList *shared, double eps, TriList *sloped,
+                        TriList *leaning, DoubleList *flat_z, Error *err)
 {
     for (int k = 0; k < bodies->count; k++) {
         const Mesh *m = &bodies->items[k];
@@ -70,8 +126,32 @@ static bool check_faces(const MeshList *bodies, bool target, TriList *sloped, Tr
                 LIST_PUSH(flat_z, b[2]);
                 LIST_PUSH(flat_z, c[2]);
             }
-            if (kind == FACE_WALL && target
-                && fabs(n[2]) >= NZ_EPS * sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])) {
+            if (kind == FACE_FLAT && !target) {
+                /* An almost flat stock face that is not quite level: the target's copy of it may count
+                   as a shallow ramp, and must then be found among the stock's faces. Marked with body
+                   -1: it does not make the stock 3D. */
+                double lo = fmin(a[2], fmin(b[2], c[2])), hi = fmax(a[2], fmax(b[2], c[2]));
+                if (hi - lo > FINISH_PRECISION && n[2] != 0) {
+                    SlopeTri t = { { { 0 } }, -n[0] / n[2], -n[1] / n[2], -1 };
+                    memcpy(t.p[0], a, sizeof t.p[0]);
+                    memcpy(t.p[1], b, sizeof t.p[1]);
+                    memcpy(t.p[2], c, sizeof t.p[2]);
+                    LIST_PUSH(sloped, t);
+                }
+            }
+            bool tilted = kind == FACE_UP || kind == FACE_DOWN
+                       || (kind == FACE_WALL && fabs(n[2]) >= NZ_EPS * sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]));
+            if (kind == FACE_WALL && !target && tilted) {
+                /* a stock wall a hair off vertical: the target's copy of it must be found here too.
+                   Body -1: it does not make the stock 3D. */
+                SlopeTri t = { { { 0 } }, 0, 0, -1 };
+                memcpy(t.p[0], a, sizeof t.p[0]);
+                memcpy(t.p[1], b, sizeof t.p[1]);
+                memcpy(t.p[2], c, sizeof t.p[2]);
+                LIST_PUSH(sloped, t);
+            }
+            if (target && tilted && shared->count && lies_on(shared, a, b, c, eps)) continue;
+            if (kind == FACE_WALL && target && tilted) {
                 SlopeTri t = { { { 0 } }, 0, 0, k };
                 memcpy(t.p[0], a, sizeof t.p[0]);
                 memcpy(t.p[1], b, sizeof t.p[1]);
@@ -80,8 +160,7 @@ static bool check_faces(const MeshList *bodies, bool target, TriList *sloped, Tr
             }
             if (kind != FACE_UP && kind != FACE_DOWN) continue;
             double x = (a[0] + b[0] + c[0]) / 3, y = (a[1] + b[1] + c[1]) / 3;
-            if (!target) return fail(err, "stock is not 2.5D: sloped face near (%.3f, %.3f)", x, y);
-            if (kind == FACE_DOWN)
+            if (target && kind == FACE_DOWN)
                 return fail(err, "undercut: a sloped target face looks down near (%.3f, %.3f)", x, y);
             SlopeTri t;
             memcpy(t.p[0], a, sizeof t.p[0]);
@@ -435,6 +514,33 @@ static bool section_at(const MeshList *bodies, const char *role, double z, Shape
     return true;
 }
 
+/* A layer's section of a role. Between two levels no face has a vertex, so the outline of a 2.5D
+   body does not change and the middle stands for the whole layer. A 3D body's outline slides along
+   its sloped faces: its layer is everywhere the body is at the top, the middle or the bottom of the
+   layer. That is the widest it gets in between, which is what the tool must keep off and what the
+   height maps must hold. */
+static bool layer_section(const MeshList *bodies, const char *role, const Layer *L, bool solid, Shape *out, Error *err)
+{
+    double mid = (L->z_top + L->z_bottom) / 2;
+    if (!solid) return section_at(bodies, role, mid, out, err);
+    double d = fmin(1e-4, (L->z_top - L->z_bottom) / 4);
+    double zs[3] = { mid, L->z_top - d, L->z_bottom + d };
+    memset(out, 0, sizeof *out);
+    for (int k = 0; k < 3; k++) {
+        Shape one, u;
+        if (!section_at(bodies, role, zs[k], &one, err)) {
+            shape_free(out);
+            memset(out, 0, sizeof *out);
+            return false;
+        }
+        shape_union(out, &one, &u);
+        shape_free(out);
+        shape_free(&one);
+        *out = u;
+    }
+    return true;
+}
+
 /* The target must lie within the stock's Z range: material above or below it cannot be made, and a
    target that does not reach the stock bottom would have to float above the bed. A target whose top
    is lower than the stock's is the stock faced down. */
@@ -588,14 +694,81 @@ void layers_free(Layers *l)
         shape_free(&l->items[i].stock);
         shape_free(&l->items[i].target);
         shape_free(&l->items[i].removal);
+        shape_free(&l->items[i].cut);
         shape_free(&l->items[i].keepout);
     }
     for (int i = 0; i < l->ignored_count; i++) shape_free(&l->ignored[i].region);
     free(l->ignored);
     for (int i = 0; i < l->surface_count; i++) surface_free(&l->surfaces[i]);
     free(l->surfaces);
+    shape_free(&l->through);
+    shape_free(&l->stock_footprint);
+    free(l->ledges);
     free(l->items);
     memset(l, 0, sizeof *l);
+}
+
+#define OUTLINE_EPS 0.002         /* mm: the outlines of a 3D stock's regions are simplified by this much */
+
+static void simplify_in_place(Shape *s)
+{
+    Shape t;
+    shape_simplify(s, OUTLINE_EPS, &t);
+    shape_free(s);
+    *s = t;
+}
+
+static void unite_into(Shape *acc, const Shape *more)
+{
+    Shape u;
+    shape_union(acc, more, &u);
+    shape_free(acc);
+    *acc = u;
+}
+
+/* The removal of each layer for a 3D stock, from the layers' `cut` and `keepout`.
+   A 3D stock has material to cut only at some heights of a cut, so `cut` changes from layer to
+   layer although the cut itself does not. What the tool must clear in a layer is every place with
+   material to cut in this layer or below. And where the target has nothing at any height (`through`:
+   a trim, a hole), the cut goes all the way, so that place is cleared in every layer.
+   Material to cut that lies under the target cannot be reached: an undercut.
+   The sections of a 3D body at many heights, united, have outlines made of thousands of tiny edges:
+   the regions kept for planning (removal, keepout, through, footprint) are simplified. */
+static bool removal_of_3d_stock(Layers *l, double r, Error *err)
+{
+    Shape all = { 0 }, raw;
+    for (int i = 0; i < l->count; i++) unite_into(&all, &l->items[i].cut);
+    /* every stock section is its layer's target and cut, but for films thinner than the tolerance */
+    shape_union(&all, &l->items[l->count - 1].keepout, &l->stock_footprint);
+    shape_difference(&all, &l->items[l->count - 1].keepout, &raw);
+    shape_open(&raw, r, &l->through);
+    shape_free(&raw);
+    shape_free(&all);
+    simplify_in_place(&l->through);
+    simplify_in_place(&l->stock_footprint);
+
+    Shape below = { 0 };
+    bool ok = true;
+    for (int i = l->count - 1; ok && i >= 0; i--) {
+        Layer *L = &l->items[i];
+        unite_into(&below, &L->cut);
+        shape_union(&below, &l->through, &L->removal);
+        double x = 0, y = 0;
+        Shape under, solid;
+        shape_intersection(&below, &L->keepout, &under);
+        shape_open(&under, r, &solid);
+        if (!shape_is_empty(&solid)) {
+            shape_location(&solid, &x, &y);
+            ok = fail(err, "undercut: material to cut lies under the part near (%.3f, %.3f)", x, y);
+        }
+        shape_free(&under);
+        shape_free(&solid);
+        simplify_in_place(&L->removal);
+    }
+    shape_free(&below);
+    /* the keepouts last: each was built on the one above it */
+    for (int i = 0; i < l->count; i++) simplify_in_place(&l->items[i].keepout);
+    return ok;
 }
 
 bool layers_build(const MeshList *stock, const MeshList *target, const Config *cfg, Layers *out,
@@ -604,13 +777,17 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
     memset(out, 0, sizeof *out);
     double tol = cfg->tolerance;
     double r = tol / 2;           /* opening radius: drops differences thinner than tol */
-    TriList sloped = { 0 }, leaning = { 0 };
+    TriList sloped = { 0 }, leaning = { 0 }, stock_sloped = { 0 };
     DoubleList flat_z = { 0 };
-    if (!check_faces(stock, false, NULL, NULL, NULL, err)
-        || !check_faces(target, true, &sloped, &leaning, &flat_z, err)) {
+    bool faces = check_faces(stock, false, NULL, 0, &stock_sloped, NULL, NULL, err)
+              && check_faces(target, true, &stock_sloped, 2 * tol, &sloped, &leaning, &flat_z, err);
+    for (int i = 0; i < stock_sloped.count && !out->stock_is_3d; i++) out->stock_is_3d = stock_sloped.items[i].body >= 0;
+    free(stock_sloped.items);
+    if (!faces) {
         free(sloped.items);
         free(leaning.items);
         free(flat_z.items);
+        out->stock_is_3d = false;
         return false;
     }
     int stock_triangles = 0;
@@ -619,6 +796,7 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
         free(sloped.items);
         free(leaning.items);
         free(flat_z.items);
+        out->stock_is_3d = false;
         if (stock_triangles == 0) return fail(err, "stock section is not closed near (0.000, 0.000)");
         return false;
     }
@@ -627,6 +805,17 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
 
     DoubleList levels = { 0 };
     bool ok = collect_levels(stock, target, out, &flat_z, tol, &levels, err);
+    if (ok && out->stock_is_3d && flat_z.count) {
+        qsort(flat_z.items, (size_t)flat_z.count, sizeof *flat_z.items, cmp_double);
+        out->ledges = malloc((size_t)flat_z.count * sizeof *out->ledges);
+        if (!out->ledges) abort();
+        for (int i = flat_z.count - 1; i >= 0; i--) {
+            double z = flat_z.items[i];
+            if (z >= levels.items[levels.count - 1] - tol || z <= levels.items[0] + tol) continue;
+            if (out->ledge_count && out->ledges[out->ledge_count - 1] - z <= tol) continue;
+            out->ledges[out->ledge_count++] = z;
+        }
+    }
     free(flat_z.items);
     if (ok) {
         int n = levels.count - 1;
@@ -644,8 +833,8 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
     }
     for (int i = 0; ok && i < out->count; i++) {
         Layer *L = &out->items[i];
-        double mid = (L->z_top + L->z_bottom) / 2;
-        ok = section_at(stock, "stock", mid, &L->stock, err) && section_at(target, "target", mid, &L->target, err);
+        ok = layer_section(stock, "stock", L, out->stock_is_3d, &L->stock, err)
+          && layer_section(target, "target", L, out->stock_is_3d, &L->target, err);
     }
     if (ok) ok = uncover_surfaces(out, target, tol, err);
     for (int i = 0; ok && i < out->count; i++) {
@@ -682,7 +871,7 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
         ok = difference_is_empty(&out->items[i].target, &out->items[i].stock, r, &x, &y);
         if (!ok) fail(err, "target has material outside the stock near (%.3f, %.3f)", x, y);
     }
-    for (int i = 0; ok && i + 1 < out->count; i++) {
+    for (int i = 0; ok && !out->stock_is_3d && i + 1 < out->count; i++) {
         const Layer *up = &out->items[i], *down = &out->items[i + 1];
         ok = difference_is_empty(&up->stock, &down->stock, r, &x, &y);
         if (!ok) fail(err, "undercut: stock is not reachable from above near (%.3f, %.3f)", x, y);
@@ -695,12 +884,18 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
         Layer *L = &out->items[i];
         Shape d;
         shape_difference(&L->stock, &L->target, &d);
-        shape_open(&d, r, &L->removal);
-        if (issues) report_ignored(&d, &L->removal, r, tol, L->z_bottom, out, issues);
+        shape_open(&d, r, &L->cut);
+        if (issues) report_ignored(&d, &L->cut, r, tol, L->z_bottom, out, issues);
         shape_free(&d);
         if (i == 0) shape_copy(&L->target, &L->keepout);
         else shape_union(&out->items[i - 1].keepout, &L->target, &L->keepout);
+        if (!out->stock_is_3d) shape_copy(&L->cut, &L->removal);
+        else simplify_in_place(&L->cut);
     }
+    if (ok && out->stock_is_3d) ok = removal_of_3d_stock(out, r, err);
+    if (ok && out->stock_is_3d && out->surface_count && issues)
+        issue_add(issues, SEV_WARNING, "slope_on_3d_stock", NULL,
+                  "the target has sloped faces of its own on a 3D stock: that has not been tried, check the result in the viewer");
     free(levels.items);
     if (!ok) layers_free(out);
     return ok;

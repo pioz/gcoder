@@ -420,6 +420,18 @@ void shape_split(const Shape *a, ShapeList *out)
     });
 }
 
+void shape_simplify(const Shape *a, double eps, Shape *out)
+{
+    std::memset(out, 0, sizeof *out);
+    guarded("shape_simplify", [&] {
+        Clipper64 c;
+        c.AddSubject(SimplifyPaths(shape_paths(a, nullptr), eps * SCALE, true));
+        PolyTree64 tree;
+        must(c.Execute(ClipType::Union, FillRule::NonZero, tree));    /* dropping vertices can make rings touch */
+        tree_to_shape(tree, out, nullptr);
+    });
+}
+
 void shape_fill_holes(const Shape *a, Shape *out)
 {
     std::memset(out, 0, sizeof *out);

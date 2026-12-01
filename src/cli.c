@@ -213,6 +213,7 @@ int cli_main(int argc, char **argv, FILE *out, FILE *errout, ViewerFn viewer)
         return code;
     }
 
+    if (job.layers.stock_is_3d) fprintf(out, "3D stock: %d Z levels\n", job.layers.count);
     for (int i = 0; i < job.features.count; i++) print_feature(out, i, &job.features.items[i]);
     int secs = (int)lround(job_duration(&job));
     fprintf(out, "Estimated time: %d:%02d\n", secs / 60, secs % 60);
