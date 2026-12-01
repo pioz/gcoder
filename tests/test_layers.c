@@ -128,10 +128,31 @@ TEST(trimmed_3d_stock_is_one_through_cut)
         CHECK_NEAR(shape_area(&l.through), 10 * 20, 0.01);
         CHECK_NEAR(shape_area(&l.stock_footprint), 40 * 20, 0.01);
         /* above the groove's bottom there is no material in the groove, but the cut is the same */
-        CHECK_NEAR(shape_area(&l.items[0].cut), 10 * 20 - 10 * 8, 0.01);
+        CHECK_NEAR(shape_area(&l.items[0].cut), 10 * 20 - 10 * 4, 0.01);    /* all but the groove at its narrowest */
         CHECK_NEAR(shape_area(&l.items[0].removal), 10 * 20, 0.01);
         CHECK_NEAR(shape_area(&l.items[1].cut), 10 * 20, 0.01);
         CHECK_NEAR(shape_area(&l.items[1].removal), 10 * 20, 0.01);
+    }
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
+}
+
+/* A ramp with no vertex between its foot and its top is one layer, however tall. The layer's
+   sections are the widest the body gets in it (here: at its bottom, where the ramp starts), not
+   the outline at mid height, which would leave half the ramp out of the target. */
+TEST(thick_layer_of_a_3d_stock_holds_the_whole_slope)
+{
+    Mesh stock = shape_ramp_plate(60, 30, 12, 0, 60, 30, 2), target = shape_ramp_plate(50, 30, 12, 0, 50, 30, 2);
+    Config cfg = make_cfg();
+    Layers l = { 0 }; Error err = { { 0 } };
+    bool ok = layers_build_one(&stock, &target, &cfg, &l, &err);
+    if (!ok) fprintf(stderr, "%s\n", err.msg);
+    CHECK(ok && l.stock_is_3d && l.count == 2);
+    if (ok && l.count == 2) {
+        CHECK_NEAR(l.items[0].z_bottom, 2, 1e-9);
+        CHECK_NEAR(shape_area(&l.items[0].target), 50 * 30, 0.05);
+        CHECK_NEAR(shape_area(&l.items[0].stock), 60 * 30, 0.05);
+        CHECK_NEAR(shape_area(&l.items[0].cut), 10 * 30, 0.05);
+        CHECK_NEAR(shape_area(&l.items[0].keepout), 50 * 30, 0.05);
     }
     layers_free(&l); mesh_free(&stock); mesh_free(&target);
 }
@@ -464,6 +485,7 @@ int main(void)
     RUN(different_tessellation_is_not_removal);
     RUN(negative_coordinates);
     RUN(trimmed_3d_stock_is_one_through_cut);
+    RUN(thick_layer_of_a_3d_stock_holds_the_whole_slope);
     RUN(flat_stock_is_not_3d);
     RUN(cut_under_the_target_of_a_3d_stock_is_undercut);
     RUN(target_face_looking_down_is_undercut);

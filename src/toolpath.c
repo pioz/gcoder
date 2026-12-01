@@ -995,7 +995,7 @@ static void cut_contour_3d(Emit *e, const Layers *layers, const Feature *f, int 
     double r = tool_radius(cfg), tol = cfg->tolerance;
     Shape near, own;
     shape_offset(&f->region, 2 * r + 4 * tol, &near);
-    shape_offset(&f->region, tol, &own);
+    shape_offset(&f->region, r + tol, &own);       /* the cutter reaches a radius beyond the region */
 
     /* per layer: the target above its bottom as far as it matters to this cut (its area tells when
        it changes), and this feature's share of the material to cut */
@@ -1040,12 +1040,19 @@ static void cut_contour_3d(Emit *e, const Layers *layers, const Feature *f, int 
         }
 
     /* the grown outline for each depth */
+    /* wall[k]: the layer whose keepout is the target above depth k. outline[k]: the first depth with
+       the same outline (the target near this cut does not change between them). */
+    int *outline = malloc((size_t)(levels.count ? levels.count : 1) * sizeof *outline);
     int *wall = malloc((size_t)(levels.count ? levels.count : 1) * sizeof *wall);
     Shape *grown = calloc((size_t)(levels.count ? levels.count : 1), sizeof *grown);
-    if (!wall || !grown) abort();
+    if (!wall || !outline || !grown) abort();
     for (int k = 0; k < levels.count; k++) {
         wall[k] = layer_above(layers, levels.items[k]);
-        if (wall[k] < 0 || (k > 0 && wall[k] == wall[k - 1])) continue;
+        outline[k] = k;
+        if (k > 0 && wall[k] >= 0 && wall[k - 1] >= 0
+            && (wall[k] == wall[k - 1] || fabs(wall_area[wall[k]] - wall_area[wall[k - 1]]) < 0.002))
+            outline[k] = outline[k - 1];
+        if (wall[k] < 0 || outline[k] != k) continue;
         Shape kn;
         shape_intersection(&layers->items[wall[k]].keepout, &near, &kn);
         shape_offset(&kn, r, &grown[k]);
@@ -1074,8 +1081,7 @@ static void cut_contour_3d(Emit *e, const Layers *layers, const Feature *f, int 
             material = coarse;
         }
         for (int j = k; j < levels.count && !shape_is_empty(&material); j++) {
-            int g = j;
-            while (g > 0 && wall[g] == wall[g - 1]) g--;       /* the depth that holds this outline */
+            int g = outline[j];                              /* the depth that holds this outline */
             if (j > k && g <= k) continue;                     /* the same outline as this depth's */
             if (j > k && g != j) continue;                     /* already done at the depth that holds it */
             Shape clip;
@@ -1123,6 +1129,7 @@ static void cut_contour_3d(Emit *e, const Layers *layers, const Feature *f, int 
     free(part);
     free(grown);
     free(wall);
+    free(outline);
     free(wall_area);
     free(levels.items);
     shape_free(&near);

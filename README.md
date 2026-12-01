@@ -362,10 +362,17 @@ changes is that the stock is not the same at every height.
   followed at each depth is that of the target **above the tool tip**: a part of the target that
   ends lower down is no wall higher up, so a thin skin beside it can still be cut off. Extra
   passes are added at the height of the target's horizontal faces beside the cut.
-- **Air is not cut.** At each depth only the stretches of outline with material beside them are
-  followed; the tool comes down fast to just above the depth it reached before.
-- **`tool.flute_length` must cover the whole height of a cut**, from the highest material to the
-  lowest, which on a tall part is easily more than the default 8 mm.
+- **A through cut does not follow its outline through air.** At each depth only the stretches
+  with material beside them are followed, and the tool comes down fast to just above the depth it
+  reached before. (Pockets still start from the top of the material and may pass over gaps.)
+- **Passes start at the top of the material within the cutter's reach**, which may stand higher
+  than the feature's own, so that no pass takes more than `depth_per_pass` of it.
+- **`tool.flute_length` must cover the whole height of a cut**, from the highest material within
+  reach to the bottom of the cut, which on a tall part is easily more than the default 8 mm.
+- Where a sloped face of the stock crosses a layer, the layer is as wide as the body gets in it:
+  the tool keeps off the widest outline, and the cut passes run wherever there is material at
+  any height of the layer.
+- The summary says `3D stock: N Z levels` when the stock is taken as 3D.
 - **Verification knows the hollows.** When a cut breaks through into a cavity of the stock, the
   simulated surface drops to the material below it.
 - **Material to cut that lies under the target** cannot be reached:
@@ -377,7 +384,8 @@ Planning takes longer than for a plate (tens of seconds for a body with a few hu
 and so does the cut: a 2 mm tool taking 0.5 mm at a time around a tall part is slow.
 
 Limits: a floor that is not flat (material removed down to a curved face of the stock) is cut in
-steps, one feature per level; slope features have not been tried on a 3D stock.
+steps, one feature per level. Sloped faces of the target's own on a 3D stock have not been tried:
+the run warns about it. The simulation holds 12 more bytes per hollow under each cell.
 
 A drill, or a bore of at most two tool diameters, is cleared completely. A through hole wider than
 that, and any through window, is **contoured, not cleared**: the tool follows the edge and the

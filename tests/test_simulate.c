@@ -535,6 +535,46 @@ TEST(trim_of_a_3d_stock_is_cut_and_verified)
     run_free(&r);
 }
 
+/* A tall ramp trimmed at its side: the cut runs straight along the new end from the first pass to the
+   last, at every depth, and never comes nearer the part than the tool radius, although the ramp is a
+   single layer. */
+TEST(trim_across_a_tall_slope_stays_off_the_part)
+{
+    Config cfg = make_cfg();
+    cfg.flute_length = 20;
+    Run r = verify_job(shape_ramp_plate(60, 30, 12, 0, 60, 30, 2), shape_ramp_plate(50, 30, 12, 0, 50, 30, 2), &cfg);
+    if (r.c.ok) {
+        CHECK(r.c.features.count == 1 && r.c.features.items[0].kind == FEAT_CONTOUR);
+        CHECK_ISSUES(!issues_have_error(&r.c.issues), &r.c.issues);
+        double nearest = INFINITY, deepest_step = 0, last_z = 0;
+        for (int i = 1; i < r.c.toolpath.count; i++) {
+            const Move *m = &r.c.toolpath.items[i], *p = &r.c.toolpath.items[i - 1];
+            if (m->kind != MOVE_FEED) continue;
+            if (m->z < 0 && m->y > 0 && m->y < 30) nearest = fmin(nearest, fmin(m->x, p->x));
+            if (m->z < last_z) { deepest_step = fmax(deepest_step, last_z - m->z); last_z = m->z; }
+        }
+        CHECK(nearest >= 50 + tool_radius(&cfg) - 1e-6);          /* the part ends at x = 50 */
+        CHECK(deepest_step <= cfg.depth_per_pass + 1e-6);
+    }
+    run_free(&r);
+}
+
+/* A hole of the tool's size where the 3D stock already has a smaller one: still a drill. */
+TEST(hole_over_a_pilot_hole_in_a_3d_stock_is_a_drill)
+{
+    Config cfg = make_cfg();
+    Mesh stock = shape_profile_plate(40, GROOVE, 6), target = shape_profile_plate(40, GROOVE, 6);
+    add_circle_hole(&stock, 20, 2, 1.0, 0, 3);
+    add_circle_hole(&target, 20, 2, 2.0, 0, 3);
+    Run r = verify_job(stock, target, &cfg);
+    if (r.c.ok) {
+        CHECK(r.c.features.count == 1 && r.c.features.items[0].kind == FEAT_DRILL);
+        CHECK_ISSUES(r.c.issues.count == 0, &r.c.issues);
+        CHECK(at(&r.result, 20.6, 2) == r.result.floor);
+    }
+    run_free(&r);
+}
+
 /* A stock with a closed cavity: when a cut breaks through the cavity's roof, the surface there is the
    cavity's floor, not the tool tip. */
 TEST(cut_into_a_hollow_drops_to_the_material_below)
@@ -1221,6 +1261,8 @@ int main(void)
     RUN(body_standing_on_a_slope_is_kept);
     RUN(cut_into_a_slope_is_a_gouge_at_any_angle);
     RUN(trim_of_a_3d_stock_is_cut_and_verified);
+    RUN(trim_across_a_tall_slope_stays_off_the_part);
+    RUN(hole_over_a_pilot_hole_in_a_3d_stock_is_a_drill);
     RUN(cut_into_a_hollow_drops_to_the_material_below);
     RUN(window_slug_is_loose_piece_warning);
     RUN(sharp_inner_corners_are_leftover_warnings);

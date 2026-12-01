@@ -60,7 +60,7 @@ static bool check_target_map(const Job *job, Error *err)
 
 /* Two meshes of the same curved face seldom share a tessellation, and a 3D stock has many such faces:
    hundreds of films thinner than the tolerance. Past MAX_IGNORED_WARNINGS they become one warning,
-   placed at the first. */
+   placed at the first. (A 2.5D stock keeps one warning per place.) */
 static void collapse_ignored(IssueList *issues)
 {
     int count = 0, first = -1;
@@ -95,7 +95,10 @@ bool job_run(const char *config_path, Job *job, Error *err)
     heightmap_from_layers(&job->layers, false, tool_radius(cfg), &job->stock_h);
     heightmap_from_layers(&job->layers, true, tool_radius(cfg), &job->target_h);
     if (!check_target_map(job, err) || !features_find(&job->layers, cfg, &job->features, err)) goto failed;
-    if (job->features.count == 0) return true;
+    if (job->features.count == 0) {
+        if (job->layers.stock_is_3d) collapse_ignored(&job->issues);
+        return true;
+    }
 
     features_order(&job->features, cfg);
     if (!toolpath_build(&job->layers, &job->features, &job->models.fixtures,
@@ -104,7 +107,7 @@ bool job_run(const char *config_path, Job *job, Error *err)
     /* With a 3D stock the films between two tessellations of a face are too many to check against
        the moves one by one; they are only counted. */
     if (!job->layers.stock_is_3d) toolpath_drop_cut_differences(&job->layers, &job->toolpath, cfg, &job->issues);
-    collapse_ignored(&job->issues);
+    else collapse_ignored(&job->issues);
     gcode_write(&job->toolpath, &job->features, cfg, &job->gcode);
     if (!gcode_parse(job->gcode.data, cfg->rapid_rate, &job->segments, err)) goto failed;
 

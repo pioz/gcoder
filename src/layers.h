@@ -61,7 +61,8 @@ typedef struct {
    them add no Z level. A target face within about 0.6 degrees of vertical is a wall, and counts as
    target over its whole footprint.
    With a 2.5D stock neither body may have an undercut (a layer wider than the one below it). A 3D
-   stock may have any; the error is then material to cut that lies under the target.
+   stock may have any; the error is then material to cut that lies under the target. A 3D layer's
+   sections are the widest the body gets within the layer (top, middle and bottom united).
    Each role may hold several bodies: each body is sectioned on its own and the sections of a role
    are united. Where another target body stands on a sloped face, the face is not part of the surface.
    Errors: a sloped target face of its own that looks down, a section that is

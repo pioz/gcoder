@@ -17,16 +17,16 @@ static int cmp_double(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-/* A target face this close to vertical (as the Z part of its unit normal: about 0.6 degrees) is a
-   wall: walls that end on a sloped face are tessellated a hair off vertical. */
+/* A face this close to vertical (as the Z part of its unit normal: about 0.6 degrees) is a wall:
+   walls that end on a sloped face are tessellated a hair off vertical. */
 #define NZ_TARGET_WALL 1e-2
 
 typedef enum { FACE_SLIVER, FACE_FLAT, FACE_WALL, FACE_UP, FACE_DOWN } FaceKind;
 
 /* Slivers (height below SLIVER of their longest edge, such as a degenerate triangle whose vertices
-   float rounding moved off a line) have noise for a normal. In the stock everything that is not
-   vertical or horizontal within NZ_EPS is sloped. In the target a face within NZ_TARGET_WALL of
-   vertical is a wall, and an almost horizontal one that looks up is flat only while its own height
+   float rounding moved off a line) have noise for a normal. A face within NZ_TARGET_WALL of vertical
+   is a wall. In the stock everything else that is not horizontal within NZ_EPS is sloped. In the
+   target an almost horizontal face that looks up is flat only while its own height
    stays within the finishing precision: beyond that it is a shallow ramp. n_out (when not NULL) gets
    the normal. */
 static FaceKind face_kind(const double *a, const double *b, const double *c, bool target, double n_out[3])
@@ -41,7 +41,7 @@ static FaceKind face_kind(const double *a, const double *b, const double *c, boo
     if (n_out) { n_out[0] = n[0]; n_out[1] = n[1]; n_out[2] = n[2]; }
     if (len <= SLIVER * e2) return FACE_SLIVER;          /* len / longest edge is the height */
     double nz = fabs(n[2]) / len;
-    if (nz < (target ? NZ_TARGET_WALL : NZ_EPS)) return FACE_WALL;
+    if (nz < NZ_TARGET_WALL) return FACE_WALL;
     if (nz > 1 - NZ_EPS) {
         double lo = fmin(a[2], fmin(b[2], c[2])), hi = fmax(a[2], fmax(b[2], c[2]));
         if (!target || n[2] < 0 || hi - lo <= FINISH_PRECISION) return FACE_FLAT;
@@ -141,6 +141,15 @@ static bool check_faces(const MeshList *bodies, bool target, const TriList *shar
             }
             bool tilted = kind == FACE_UP || kind == FACE_DOWN
                        || (kind == FACE_WALL && fabs(n[2]) >= NZ_EPS * sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]));
+            if (kind == FACE_WALL && !target && tilted) {
+                /* a stock wall a hair off vertical: the target's copy of it must be found here too.
+                   Body -1: it does not make the stock 3D. */
+                SlopeTri t = { { { 0 } }, 0, 0, -1 };
+                memcpy(t.p[0], a, sizeof t.p[0]);
+                memcpy(t.p[1], b, sizeof t.p[1]);
+                memcpy(t.p[2], c, sizeof t.p[2]);
+                LIST_PUSH(sloped, t);
+            }
             if (target && tilted && shared->count && lies_on(shared, a, b, c, eps)) continue;
             if (kind == FACE_WALL && target && tilted) {
                 SlopeTri t = { { { 0 } }, 0, 0, k };
@@ -505,6 +514,33 @@ static bool section_at(const MeshList *bodies, const char *role, double z, Shape
     return true;
 }
 
+/* A layer's section of a role. Between two levels no face has a vertex, so the outline of a 2.5D
+   body does not change and the middle stands for the whole layer. A 3D body's outline slides along
+   its sloped faces: its layer is everywhere the body is at the top, the middle or the bottom of the
+   layer. That is the widest it gets in between, which is what the tool must keep off and what the
+   height maps must hold. */
+static bool layer_section(const MeshList *bodies, const char *role, const Layer *L, bool solid, Shape *out, Error *err)
+{
+    double mid = (L->z_top + L->z_bottom) / 2;
+    if (!solid) return section_at(bodies, role, mid, out, err);
+    double d = fmin(1e-4, (L->z_top - L->z_bottom) / 4);
+    double zs[3] = { mid, L->z_top - d, L->z_bottom + d };
+    memset(out, 0, sizeof *out);
+    for (int k = 0; k < 3; k++) {
+        Shape one, u;
+        if (!section_at(bodies, role, zs[k], &one, err)) {
+            shape_free(out);
+            memset(out, 0, sizeof *out);
+            return false;
+        }
+        shape_union(out, &one, &u);
+        shape_free(out);
+        shape_free(&one);
+        *out = u;
+    }
+    return true;
+}
+
 /* The target must lie within the stock's Z range: material above or below it cannot be made, and a
    target that does not reach the stock bottom would have to float above the bed. A target whose top
    is lower than the stock's is the stock faced down. */
@@ -744,7 +780,7 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
     TriList sloped = { 0 }, leaning = { 0 }, stock_sloped = { 0 };
     DoubleList flat_z = { 0 };
     bool faces = check_faces(stock, false, NULL, 0, &stock_sloped, NULL, NULL, err)
-              && check_faces(target, true, &stock_sloped, tol, &sloped, &leaning, &flat_z, err);
+              && check_faces(target, true, &stock_sloped, 2 * tol, &sloped, &leaning, &flat_z, err);
     for (int i = 0; i < stock_sloped.count && !out->stock_is_3d; i++) out->stock_is_3d = stock_sloped.items[i].body >= 0;
     free(stock_sloped.items);
     if (!faces) {
@@ -797,8 +833,8 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
     }
     for (int i = 0; ok && i < out->count; i++) {
         Layer *L = &out->items[i];
-        double mid = (L->z_top + L->z_bottom) / 2;
-        ok = section_at(stock, "stock", mid, &L->stock, err) && section_at(target, "target", mid, &L->target, err);
+        ok = layer_section(stock, "stock", L, out->stock_is_3d, &L->stock, err)
+          && layer_section(target, "target", L, out->stock_is_3d, &L->target, err);
     }
     if (ok) ok = uncover_surfaces(out, target, tol, err);
     for (int i = 0; ok && i < out->count; i++) {
@@ -857,6 +893,9 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
         else simplify_in_place(&L->cut);
     }
     if (ok && out->stock_is_3d) ok = removal_of_3d_stock(out, r, err);
+    if (ok && out->stock_is_3d && out->surface_count && issues)
+        issue_add(issues, SEV_WARNING, "slope_on_3d_stock", NULL,
+                  "the target has sloped faces of its own on a 3D stock: that has not been tried, check the result in the viewer");
     free(levels.items);
     if (!ok) layers_free(out);
     return ok;

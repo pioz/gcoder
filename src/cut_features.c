@@ -199,6 +199,23 @@ static bool cut_extent(const Layers *layers, const Shape *region, double *top, d
     return any;
 }
 
+/* True when the piece of a 3D stock's through cuts is a round hole in the target: its outline is a
+   whole circle (not a sliver that follows an arc) and the target stands all around it (not a round
+   bit of stock beside the part). The stock may already have a smaller hole in it. */
+static bool is_round_hole(const Shape *piece, const Shape *target, double tol, double *cx, double *cy, double *radius)
+{
+    if (piece->count < 1 || !ring_fit_circle(&piece->items[0], tol, cx, cy, radius)) return false;
+    if (fabs(ring_area(&piece->items[0])) < 0.95 * 3.14159265358979323846 * *radius * *radius) return false;
+    Shape filled, grown, rim, open;
+    shape_fill_holes(piece, &filled);
+    shape_offset(&filled, 2 * tol, &grown);
+    shape_difference(&grown, &filled, &rim);
+    shape_difference(&rim, target, &open);
+    bool enclosed = shape_area(&open) <= 0.1 * shape_area(&rim);
+    shape_free(&filled); shape_free(&grown); shape_free(&rim); shape_free(&open);
+    return enclosed;
+}
+
 bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Error *err)
 {
     memset(out, 0, sizeof *out);
@@ -207,6 +224,7 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
     int *top_layer = NULL;        /* parallel to work: layer where each feature starts */
     int top_cap = 0;
     bool solid = layers->stock_is_3d;
+    Shape holes = { 0 };          /* 3D stock: the round holes among the through cuts */
 
     /* 3D stock: one feature per piece of the cuts that go all the way, over the heights that hold
        material to cut there. Its walls are the target at any height. */
@@ -223,11 +241,13 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
             nw.is_through = true;
             nw.last_layer = -2;                   /* never extended by a layer's candidate */
             double cx, cy, radius;
-            /* a whole disc, not a sliver whose outline happens to follow an arc */
-            if (nw.f.region.count == 1 && ring_fit_circle(&nw.f.region.items[0], tol, &cx, &cy, &radius)
-                && shape_area(&nw.f.region) > 0.95 * 3.14159265358979323846 * radius * radius) {
+            if (is_round_hole(&nw.f.region, &layers->items[layers->count - 1].keepout, tol, &cx, &cy, &radius)) {
                 nw.is_circle = true;
                 nw.f.cx = cx; nw.f.cy = cy; nw.f.diameter = 2 * radius;
+                Shape u;
+                shape_union(&holes, &nw.f.region, &u);
+                shape_free(&holes);
+                holes = u;
             }
             if (work.count == top_cap) {
                 top_cap = top_cap ? top_cap * 2 : 8;
@@ -325,13 +345,28 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
     for (int w = 0; w < work.count && ok; w++) {
         Work *x = &work.items[w];
         Feature *f = &x->f;
+        double material_top = layers->stock_top;     /* the highest material the tool stands in */
         f->through = solid ? x->is_through : !x->is_slope && fabs(f->z_bottom - layers->stock_bottom) <= tol;
-        if (solid && !x->is_through && !x->is_slope) {
-            /* cleared from the top of the stock down; the material starts where it starts */
+        if (solid && !x->is_slope) {
+            /* The tool centre may stand a radius beyond the region (in empty space beside it), and the
+               cutter reaches a radius further, into material that may stand higher than the region's
+               own: the passes start at the top of whatever is to be cut within that reach, so that
+               none takes more than depth_per_pass of it. */
+            Shape reach;
             double top, bottom;
-            if (cut_extent(layers, &f->region, &top, &bottom) && top < f->z_top) f->z_top = top;
+            shape_offset(&f->region, cfg->tool_diameter + tol, &reach);
+            bool any = cut_extent(layers, &reach, &top, &bottom);
+            shape_free(&reach);
+            if (any) {
+                material_top = top;
+                if (x->is_through || top < f->z_top) f->z_top = top;
+            }
+        }
+        if (solid && !x->is_through && !x->is_slope) {
+            /* The round holes are bored before any pocket: to a pocket they are empty space, and the
+               tool centre may stand in them, as in a hole the stock already has. */
             shape_free(&f->stock);
-            shape_copy(&layers->stock_footprint, &f->stock);
+            shape_difference(&layers->stock_footprint, &holes, &f->stock);
         }
         if (!x->is_circle) {
             double c[2];
@@ -358,7 +393,7 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
         }
         if (!ok) break;
         double reach = f->through ? f->z_bottom - cfg->through_extra : f->z_bottom;
-        double depth = (solid ? f->z_top : layers->stock_top) - reach;
+        double depth = (solid ? material_top : layers->stock_top) - reach;
         if (depth > cfg->flute_length)
             ok = fail(err, "%s at (%.3f, %.3f) needs %.4g mm of cutting depth, more than the %.4g-mm flute length",
                       feature_kind_name(f->kind), f->cx, f->cy, depth, cfg->flute_length);
@@ -374,5 +409,6 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
     }
     free(work.items);
     free(top_layer);
+    shape_free(&holes);
     return ok;
 }
