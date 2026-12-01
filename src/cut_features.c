@@ -216,9 +216,7 @@ static bool is_round_hole(const Shape *piece, const Shape *target, double tol, d
     return enclosed;
 }
 
-/* True when cutting `earlier` leaves nothing of the layer's material inside its region: a pocket, a
-   drill or a hole that one helix clears, down to its bottom. A contour only cuts a kerf. */
-static bool clears_layer(const Feature *earlier, const Layer *L, const Config *cfg)
+bool feature_clears_layer(const Feature *earlier, const Layer *L, const Config *cfg)
 {
     bool clears = earlier->kind == FEAT_POCKET || earlier->kind == FEAT_DRILL
                || (earlier->kind == FEAT_BORE && earlier->diameter <= 2 * cfg->tool_diameter + 2 * FINISH_PRECISION);
@@ -276,7 +274,7 @@ static double material_above(const Layers *layers, const FeatureList *ordered, i
         shape_intersection(&L->cut, reach, &left);
         for (int j = 0; j < i && !shape_is_empty(&left); j++) {
             const Feature *e = &ordered->items[j];
-            if (!clears_layer(e, L, cfg)) continue;
+            if (!feature_clears_layer(e, L, cfg)) continue;
             Shape gone, rest;
             shape_offset(&e->region, cfg->tolerance, &gone);
             shape_difference(&left, &gone, &rest);

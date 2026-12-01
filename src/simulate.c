@@ -79,37 +79,54 @@ static void fill_shape(HeightMap *h, const Shape *s, float z)
     const Grid *g = &h->grid;
     int nedges = 0;
     for (int r = 0; r < s->count; r++) nedges += s->items[r].n;
-    if (nedges == 0) return;
-    double *xs = malloc((size_t)nedges * sizeof *xs);
-    if (!xs) abort();
-    double lo[2], hi[2];
-    shape_bounds(s, lo, hi);
-    int iy0 = first_centre_at_or_after(g->y0, g->cell, lo[1]), iy1 = last_centre_at_or_before(g->y0, g->cell, hi[1]);
-    if (iy0 < 0) iy0 = 0;
-    if (iy1 > g->ny - 1) iy1 = g->ny - 1;
-    for (int iy = iy0; iy <= iy1; iy++) {
-        double y = cell_y(g, iy);
-        int n = 0;
+    if (nedges == 0 || g->ny <= 0) return;
+    /* Two passes over the edges: count the crossings of each row, then store them row by row. An
+       edge crosses the centre line y of a row when exactly one of its ends is at or below y. */
+    int *start = calloc((size_t)g->ny + 1, sizeof *start);
+    if (!start) abort();
+    double *xs = NULL;
+    for (int pass = 0; pass < 2; pass++) {
         for (int r = 0; r < s->count; r++) {
             const Ring *ring = &s->items[r];
             for (int i = 0; i < ring->n; i++) {
                 const double *a = &ring->xy[2 * i], *b = &ring->xy[2 * ((i + 1) % ring->n)];
-                if ((a[1] <= y) == (b[1] <= y)) continue;
-                xs[n++] = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                double ylo = fmin(a[1], b[1]), yhi = fmax(a[1], b[1]);
+                if (!(yhi > ylo)) continue;
+                int iy0 = first_centre_at_or_after(g->y0, g->cell, ylo) - 1, iy1 = last_centre_at_or_before(g->y0, g->cell, yhi) + 1;
+                if (iy0 < 0) iy0 = 0;
+                if (iy1 > g->ny - 1) iy1 = g->ny - 1;
+                for (int iy = iy0; iy <= iy1; iy++) {
+                    double y = cell_y(g, iy);
+                    if ((a[1] <= y) == (b[1] <= y)) continue;
+                    if (pass == 0) start[iy + 1]++;
+                    else xs[start[iy]++] = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                }
             }
         }
-        qsort(xs, (size_t)n, sizeof *xs, cmp_double);
+        if (pass == 0) {
+            for (int iy = 0; iy < g->ny; iy++) start[iy + 1] += start[iy];
+            xs = malloc((size_t)(start[g->ny] ? start[g->ny] : 1) * sizeof *xs);
+            if (!xs) abort();
+        }
+    }
+    /* the second pass moved each row's start to its end: row iy now spans start[iy - 1] .. start[iy] */
+    for (int iy = 0; iy < g->ny; iy++) {
+        int from = iy ? start[iy - 1] : 0, n = start[iy] - from;
+        if (n < 2) continue;
+        double *row_xs = xs + from;
+        qsort(row_xs, (size_t)n, sizeof *row_xs, cmp_double);
+        float *row = &h->h[(size_t)iy * (size_t)g->nx];
         for (int k = 0; k + 1 < n; k += 2) {
-            int ix0 = first_centre_at_or_after(g->x0, g->cell, xs[k]);
-            int ix1 = first_centre_at_or_after(g->x0, g->cell, xs[k + 1]) - 1;     /* centre < right crossing */
+            int ix0 = first_centre_at_or_after(g->x0, g->cell, row_xs[k]);
+            int ix1 = first_centre_at_or_after(g->x0, g->cell, row_xs[k + 1]) - 1;     /* centre < right crossing */
             if (ix0 < 0) ix0 = 0;
             if (ix1 > g->nx - 1) ix1 = g->nx - 1;
-            float *row = &h->h[(size_t)iy * (size_t)g->nx];
             for (int ix = ix0; ix <= ix1; ix++)
                 if (row[ix] == h->floor) row[ix] = z;
         }
     }
     free(xs);
+    free(start);
 }
 
 /* Lowers the cells whose centre lies in the sloped surface's region to the surface's Z there. The

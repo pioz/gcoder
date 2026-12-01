@@ -363,9 +363,10 @@ changes is that the stock is not the same at every height.
   followed at each depth is that of the target **above the tool tip**: a part of the target that
   ends lower down is no wall higher up, so a thin skin beside it can still be cut off. Extra
   passes are added at the height of the target's horizontal faces beside the cut.
-- **A through cut does not follow its outline through air.** At each depth only the stretches
-  with material beside them are followed, and the tool comes down fast to just above the depth it
-  reached before. (Pockets still start from the top of the material and may pass over gaps.)
+- **Air is cut as little as possible.** At each depth a through cut follows only the stretches of
+  outline with material beside them, and a pocket only the rings that pass some. Material that an
+  earlier feature has cleared away does not count. On re-entry the tool comes down fast to just
+  above the depth it reached before (on a plate no rapid ever ends below the stock top).
 - **Passes start at the top of the material the cutter can reach**, which may stand higher than
   the feature's own, so that no pass takes more than `depth_per_pass` of it. Material that an
   earlier feature has cleared away does not count.
