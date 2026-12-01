@@ -29,6 +29,15 @@ typedef struct { Feature *items; int count, cap; } FeatureList;
    Slopes point into `layers`, which must outlive the list. Errors: a circular hole smaller than the
    tool, a feature deeper than the flute length. On failure *out is empty. */
 bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Error *err);
+/* For a 3D stock, once the features are in cutting order: where each one's passes start, and the
+   flute-length check. The cutter reaches beyond a feature's region, into material that may stand
+   higher than the region's own: the passes start at the top of whatever is still to be cut where
+   the cutter can be, so that none takes more than depth_per_pass. Material an earlier feature has
+   cleared away does not count. The flute must then cover from
+   that top, or from the top of the target right beside the feature (the walls the tool runs along),
+   down to the bottom of the cut. Does nothing for a 2.5D stock, where features_find has checked
+   the flute against the stock top. */
+bool features_settle(const Layers *layers, FeatureList *ordered, const Config *cfg, Error *err);
 const char *feature_kind_name(FeatureKind k);     /* "drill" "bore" "contour" "pocket" "slope" */
 void features_free(FeatureList *f);
 

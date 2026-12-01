@@ -86,6 +86,12 @@ void gcode_write(const Toolpath *tp, const FeatureList *features, const Config *
     fmt_milli(safe, b, sizeof b);
     sb_printf(out, "G0 Z%s\n", b);
     sb_printf(out, "M3 S%d\n", cfg->spindle_rpm);
+    if (cfg->spindle_delay > 0) {
+        /* GRBL goes on to the next line at once: without a dwell the first plunge may meet a spindle
+           that is still gaining speed. P is in seconds. */
+        fmt_feed(cfg->spindle_delay, b, sizeof b);
+        sb_printf(out, "G4 P%s\n", b);
+    }
 
     WriterState st = { 0, 0, safe, false, -1 };
     double ux = 0, uy = 0;        /* unrounded end of the previous move, for arc centres */
@@ -215,19 +221,30 @@ static bool parse_line(Parser *p, const char *s, int line, Error *err)
             if (v != floor(v) || v < 0 || v > 999)
                 return fail(err, "line %d: unsupported word %c%g", line, letter, v);
             int code = (int)v;
-            bool ok = letter == 'G' ? (code <= 3 || code == 21 || code == 90 || code == 17 || code == 94)
+            bool ok = letter == 'G' ? (code <= 4 || code == 21 || code == 90 || code == 17 || code == 94)
                                     : (code == 2 || code == 3 || code == 5);
             if (!ok) return fail(err, "line %d: unsupported word %c%d", line, letter, code);
             if (letter == 'G') { if (ng < 8) gcodes[ng++] = code; }
-        } else if (strchr("XYZIJFS", letter)) {
+        } else if (strchr("XYZIJFSP", letter)) {
             w.has[letter - 'A'] = true;
             w.val[letter - 'A'] = v;
         } else {
             return fail(err, "line %d: unsupported word %c%g", line, letter, v);
         }
     }
-    for (int k = 0; k < ng; k++)
+    bool dwell = false;
+    for (int k = 0; k < ng; k++) {
         if (gcodes[k] <= 3) p->mode = gcodes[k];
+        if (gcodes[k] == 4) dwell = true;
+    }
+    if (dwell != w.has['P' - 'A']) return fail(err, "line %d: G4 and P go together", line);
+    if (dwell) {
+        if (!(w.val['P' - 'A'] >= 0)) return fail(err, "line %d: dwell time must not be negative", line);
+        if (ng > 1 || w.has['X' - 'A'] || w.has['Y' - 'A'] || w.has['Z' - 'A'])
+            return fail(err, "line %d: G4 must be on a line of its own", line);
+        p->t += w.val['P' - 'A'];
+        return true;
+    }
 
     if (w.has['F' - 'A']) {
         if (!(w.val['F' - 'A'] > 0)) return fail(err, "line %d: feed rate must be positive", line);

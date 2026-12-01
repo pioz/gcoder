@@ -216,6 +216,132 @@ static bool is_round_hole(const Shape *piece, const Shape *target, double tol, d
     return enclosed;
 }
 
+/* True when cutting `earlier` leaves nothing of the layer's material inside its region: a pocket, a
+   drill or a hole that one helix clears, down to its bottom. A contour only cuts a kerf. */
+static bool clears_layer(const Feature *earlier, const Layer *L, const Config *cfg)
+{
+    bool clears = earlier->kind == FEAT_POCKET || earlier->kind == FEAT_DRILL
+               || (earlier->kind == FEAT_BORE && earlier->diameter <= 2 * cfg->tool_diameter + 2 * FINISH_PRECISION);
+    return clears && L->z_bottom >= earlier->z_bottom - 1e-6;
+}
+
+/* Everywhere the cutter can be while it cuts the feature with no pass above `start`.
+   A drill or a bore stays in its hole. A pocket's tool centre may stand a radius outside its region
+   (in empty space) but no nearer than a radius to its walls. A contour's centre runs a radius off
+   the target that stands above the tool tip, beside its region; the higher the passes start, the
+   less of the target is above them. The cutter itself reaches a radius beyond its centre. */
+static void cutter_reach(const Layers *layers, const Feature *f, double start, const Config *cfg, Shape *out)
+{
+    double tol = cfg->tolerance, r = cfg->tool_diameter / 2;
+    if (f->kind == FEAT_DRILL || f->kind == FEAT_BORE) {
+        shape_offset(&f->region, tol, out);
+        return;
+    }
+    const Shape *walls = &f->keepout;
+    if (f->kind == FEAT_CONTOUR) {
+        walls = NULL;
+        for (int k = 0; k < layers->count && layers->items[k].z_top > start - 1e-3; k++) walls = &layers->items[k].keepout;
+    }
+    Shape centres, near, beside, grown, clear;
+    shape_offset(&f->region, f->kind == FEAT_POCKET ? r : r + tol, &centres);
+    memset(&clear, 0, sizeof clear);
+    if (walls) {
+        shape_offset(&f->region, cfg->tool_diameter + 2 * tol, &near);
+        shape_intersection(walls, &near, &beside);
+        shape_offset(&beside, r - tol, &grown);
+        shape_difference(&centres, &grown, &clear);
+        shape_free(&near); shape_free(&beside); shape_free(&grown);
+        shape_free(&centres);
+        centres = clear;
+    }
+    shape_offset(&centres, r, out);
+    shape_free(&centres);
+}
+
+/* The top of the highest layer above z that still holds material to cut within `reach` when feature
+   number `i` is cut, not counting what an earlier feature has cleared. z when there is none. */
+static double material_above(const Layers *layers, const FeatureList *ordered, int i, const Shape *reach, double z,
+                             const Config *cfg)
+{
+    double lo[2], hi[2];
+    shape_bounds(reach, lo, hi);
+    for (int k = 0; k < layers->count; k++) {
+        const Layer *L = &layers->items[k];
+        if (L->z_top <= z + 1e-6) break;
+        if (shape_is_empty(&L->cut) || shape_is_empty(reach)) continue;
+        double a[2], b[2];
+        shape_bounds(&L->cut, a, b);
+        if (a[0] > hi[0] || b[0] < lo[0] || a[1] > hi[1] || b[1] < lo[1]) continue;
+        Shape left, solid;
+        shape_intersection(&L->cut, reach, &left);
+        for (int j = 0; j < i && !shape_is_empty(&left); j++) {
+            const Feature *e = &ordered->items[j];
+            if (!clears_layer(e, L, cfg)) continue;
+            Shape gone, rest;
+            shape_offset(&e->region, cfg->tolerance, &gone);
+            shape_difference(&left, &gone, &rest);
+            shape_free(&gone);
+            shape_free(&left);
+            left = rest;
+        }
+        shape_open(&left, cfg->tolerance / 2, &solid);      /* what the subtraction left along the edges */
+        bool here = !shape_is_empty(&solid);
+        shape_free(&left);
+        shape_free(&solid);
+        if (here) return L->z_top;
+    }
+    return z;
+}
+
+/* The top of the highest layer above z whose target stands within a tool radius of the region: the
+   walls the tool runs along. z when there is none. */
+static double wall_above(const Layers *layers, const Feature *f, double z, const Config *cfg)
+{
+    Shape beside;
+    shape_offset(&f->region, cfg->tool_diameter / 2 + cfg->tolerance, &beside);
+    double lo[2], hi[2], top = z;
+    shape_bounds(&beside, lo, hi);
+    for (int k = 0; k < layers->count && layers->items[k].z_top > z + 1e-6; k++) {
+        const Layer *L = &layers->items[k];
+        double a[2], b[2];
+        if (shape_is_empty(&L->target)) continue;
+        shape_bounds(&L->target, a, b);
+        if (a[0] > hi[0] || b[0] < lo[0] || a[1] > hi[1] || b[1] < lo[1]) continue;
+        Shape x;
+        shape_intersection(&L->target, &beside, &x);
+        bool here = shape_area(&x) > 1e-3;
+        shape_free(&x);
+        if (here) { top = L->z_top; break; }
+    }
+    shape_free(&beside);
+    return top;
+}
+
+bool features_settle(const Layers *layers, FeatureList *ordered, const Config *cfg, Error *err)
+{
+    if (!layers->stock_is_3d) return true;
+    for (int i = 0; i < ordered->count; i++) {
+        Feature *f = &ordered->items[i];
+        if (f->kind == FEAT_SLOPE) continue;
+        /* Starting higher may put less of the target above the tool, which lets the cutter reach
+           further, which may find higher material still: repeat until it settles. */
+        for (int pass = 0; pass < 8; pass++) {
+            Shape reach;
+            cutter_reach(layers, f, f->z_top, cfg, &reach);
+            double top = material_above(layers, ordered, i, &reach, f->z_top, cfg);
+            shape_free(&reach);
+            if (top <= f->z_top) break;
+            f->z_top = top;
+        }
+        double bottom = f->through ? f->z_bottom - cfg->through_extra : f->z_bottom;
+        double depth = wall_above(layers, f, f->z_top, cfg) - bottom;
+        if (depth > cfg->flute_length)
+            return fail(err, "%s at (%.3f, %.3f) needs %.4g mm of cutting depth, more than the %.4g-mm flute length",
+                        feature_kind_name(f->kind), f->cx, f->cy, depth, cfg->flute_length);
+    }
+    return true;
+}
+
 bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Error *err)
 {
     memset(out, 0, sizeof *out);
@@ -345,24 +471,11 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
     for (int w = 0; w < work.count && ok; w++) {
         Work *x = &work.items[w];
         Feature *f = &x->f;
-        double material_top = layers->stock_top;     /* the highest material the tool stands in */
         f->through = solid ? x->is_through : !x->is_slope && fabs(f->z_bottom - layers->stock_bottom) <= tol;
-        if (solid && !x->is_slope) {
-            /* The tool centre may stand a radius beyond the region (in empty space beside it), and the
-               cutter reaches a radius further, into material that may stand higher than the region's
-               own: the passes start at the top of whatever is to be cut within that reach, so that
-               none takes more than depth_per_pass of it. */
-            Shape reach;
-            double top, bottom;
-            shape_offset(&f->region, cfg->tool_diameter + tol, &reach);
-            bool any = cut_extent(layers, &reach, &top, &bottom);
-            shape_free(&reach);
-            if (any) {
-                material_top = top;
-                if (x->is_through || top < f->z_top) f->z_top = top;
-            }
-        }
         if (solid && !x->is_through && !x->is_slope) {
+            /* cleared from the top of the stock down; the material starts where it starts */
+            double top, bottom;
+            if (cut_extent(layers, &f->region, &top, &bottom) && top < f->z_top) f->z_top = top;
             /* The round holes are bored before any pocket: to a pocket they are empty space, and the
                tool centre may stand in them, as in a hole the stock already has. */
             shape_free(&f->stock);
@@ -393,8 +506,8 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
         }
         if (!ok) break;
         double reach = f->through ? f->z_bottom - cfg->through_extra : f->z_bottom;
-        double depth = (solid ? material_top : layers->stock_top) - reach;
-        if (depth > cfg->flute_length)
+        double depth = layers->stock_top - reach;
+        if (!solid && depth > cfg->flute_length)      /* a 3D stock: features_settle, once the order is known */
             ok = fail(err, "%s at (%.3f, %.3f) needs %.4g mm of cutting depth, more than the %.4g-mm flute length",
                       feature_kind_name(f->kind), f->cx, f->cy, depth, cfg->flute_length);
     }

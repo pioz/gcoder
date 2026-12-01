@@ -248,19 +248,20 @@ static bool load_machine(Ctx *c, yaml_node_t *root, Config *cfg)
     yaml_node_t *m = section(c, root, "machine", &ok);
     if (!ok) return false;
     if (!m) return true;
-    static const char *const keys[] = { "spindle_rpm", "feed_xy", "feed_z", "rapid_rate", NULL };
+    static const char *const keys[] = { "spindle_rpm", "spindle_delay", "feed_xy", "feed_z", "rapid_rate", NULL };
     if (!check_keys(c, m, "machine", keys)) return false;
     double rpm = cfg->spindle_rpm;
     bool found;
     if (!get_double(c, m, "machine", "spindle_rpm", NUM_POSITIVE, &rpm, &found)) return false;
     if (found) {
-        if (rpm != (int)rpm || rpm > INT_MAX)
+        if (rpm > INT_MAX || rpm != (int)rpm)
             return fail(c->err, "config: 'machine.spindle_rpm' must be a whole number");
         cfg->spindle_rpm = (int)rpm;
     }
     return get_double(c, m, "machine", "feed_xy", NUM_POSITIVE, &cfg->feed_xy, NULL)
         && get_double(c, m, "machine", "feed_z", NUM_POSITIVE, &cfg->feed_z, NULL)
-        && get_double(c, m, "machine", "rapid_rate", NUM_POSITIVE, &cfg->rapid_rate, NULL);
+        && get_double(c, m, "machine", "rapid_rate", NUM_POSITIVE, &cfg->rapid_rate, NULL)
+        && get_double(c, m, "machine", "spindle_delay", NUM_NONNEG, &cfg->spindle_delay, NULL);
 }
 
 static bool load_cut(Ctx *c, yaml_node_t *root, Config *cfg, bool *has_residue)
@@ -276,9 +277,15 @@ static bool load_cut(Ctx *c, yaml_node_t *root, Config *cfg, bool *has_residue)
     int d = cfg->direction;
     if (!get_enum(c, k, "cut", "direction", dirs, 2, &d)) return false;
     cfg->direction = (Direction)d;
-    return get_double(c, k, "cut", "depth_per_pass", NUM_POSITIVE, &cfg->depth_per_pass, NULL)
-        && get_double(c, k, "cut", "through_extra", NUM_NONNEG, &cfg->through_extra, NULL)
-        && get_double(c, k, "cut", "stepover", NUM_FRACTION, &cfg->stepover, NULL)
+    /* both set how many passes there are: a value near zero would ask for millions */
+    bool found_depth, found_step;
+    if (!get_double(c, k, "cut", "depth_per_pass", NUM_POSITIVE, &cfg->depth_per_pass, &found_depth)) return false;
+    if (found_depth && cfg->depth_per_pass < MIN_DEPTH_PER_PASS)
+        return fail(c->err, "config: 'cut.depth_per_pass' must be at least %g", MIN_DEPTH_PER_PASS);
+    if (!get_double(c, k, "cut", "stepover", NUM_FRACTION, &cfg->stepover, &found_step)) return false;
+    if (found_step && cfg->stepover < MIN_STEPOVER)
+        return fail(c->err, "config: 'cut.stepover' must be at least %g", MIN_STEPOVER);
+    return get_double(c, k, "cut", "through_extra", NUM_NONNEG, &cfg->through_extra, NULL)
         && get_double(c, k, "cut", "safe_clearance", NUM_NONNEG, &cfg->safe_clearance, NULL)
         && get_double(c, k, "cut", "fixture_clearance", NUM_NONNEG, &cfg->fixture_clearance, NULL)
         && get_double(c, k, "cut", "tolerance", NUM_POSITIVE, &cfg->tolerance, NULL)
@@ -357,6 +364,7 @@ bool config_load(const char *path, Config *out, Error *err)
     out->flute_length = 8.0;
     out->spindle_rpm = 10000;
     out->feed_xy = 300; out->feed_z = 100; out->rapid_rate = 1500;
+    out->spindle_delay = 3.0;
     out->depth_per_pass = 0.5; out->through_extra = 0.3; out->stepover = 0.4;
     out->direction = DIR_CLIMB;
     out->safe_clearance = 5.0; out->fixture_clearance = 1.0; out->tolerance = 0.05;

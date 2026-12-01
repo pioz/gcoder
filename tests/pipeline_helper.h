@@ -124,6 +124,8 @@ static inline bool case_plan(Mesh *stock, Mesh *target, const MeshList *fixtures
          && features_find(&c->layers, cfg, &c->features, &c->err);
     if (c->ok) {
         features_order(&c->features, cfg);
+        c->ok = features_settle(&c->layers, &c->features, cfg, &c->err);
+        if (!c->ok) return false;
         c->ok = toolpath_build(&c->layers, &c->features, fixtures ? fixtures : &none, cfg, &c->toolpath,
                                &c->issues, &c->err);
     }

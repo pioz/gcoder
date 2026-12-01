@@ -80,11 +80,26 @@ bool stl_read(const char *path, Mesh *out, Error *err)
             free(buf); mesh_free(out);
             return fail(err, "%s is not a valid STL file", path);
         }
+        /* The vertices, three to a facet. "vertex" and "endloop" count only as words of their own
+           (a solid may be called vertex_plate); at each endloop the facet must have had three. */
         double vt[3][3];
-        int have = 0;
+        int have = 0, in_loop = 0;
+        bool bad_facet = false;
         char *p = (char *)buf;
-        while ((p = strstr(p, "vertex")) != NULL) {
-            p += 6;
+        while (!bad_facet) {
+            char *v = strstr(p, "vertex"), *l = strstr(p, "endloop");
+            if (!v && !l) break;
+            bool is_vertex = v && (!l || v < l);
+            char *kw = is_vertex ? v : l;
+            size_t kl = is_vertex ? 6 : 7;
+            bool word = (kw == (char *)buf || strchr(" \t\r\n", kw[-1])) && (kw[kl] == '\0' || strchr(" \t\r\n", kw[kl]));
+            p = kw + kl;
+            if (!word) continue;
+            if (!is_vertex) {
+                bad_facet = in_loop != 3;
+                in_loop = 0;
+                continue;
+            }
             char *end;
             for (int k = 0; k < 3; k++) {
                 vt[have][k] = strtod(p, &end);
@@ -94,11 +109,12 @@ bool stl_read(const char *path, Mesh *out, Error *err)
                 }
                 p = end;
             }
+            in_loop++;
             if (++have == 3) { add_tri(out, &cap, vt[0], vt[1], vt[2]); have = 0; }
         }
-        if (have != 0) {
+        if (bad_facet || have != 0) {
             free(buf); mesh_free(out);
-            return fail(err, "%s: ASCII STL ends inside a facet", path);
+            return fail(err, "%s: an ASCII STL facet does not have exactly three vertices", path);
         }
     }
     free(buf);

@@ -1,8 +1,12 @@
 #define _POSIX_C_SOURCE 200809L
 #include "models.h"
 
+#include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+#define MAX_COORDINATE 1e6        /* mm: a kilometre; nothing a mill holds is farther from the origin */
 
 #include "stl.h"
 #include "threemf.h"
@@ -105,6 +109,22 @@ bool models_load(const Config *cfg, Models *out, IssueList *issues, Error *err)
             translate(b, -cfg->offset_x, -cfg->offset_y, 0);
         }
 
+    /* A coordinate that is not a number, or is absurdly large, would only surface later as a
+       baffling error, or not at all. */
+    static const char *const role_names[3] = { "stock", "target", "fixture" };
+    for (int r = 0; r < 3; r++)
+        for (int i = 0; i < roles[r]->count; i++) {
+            const Mesh *b = &roles[r]->items[i];
+            for (int v = 0; v < b->nv; v++)
+                for (int k = 0; k < 3; k++)
+                    if (!isfinite(b->v[v][k]) || fabs(b->v[v][k]) > MAX_COORDINATE) {
+                        fail(err, "%s body '%s' has a coordinate that is not a sensible number (%g)",
+                             role_names[r], b->name, b->v[v][k]);
+                        models_free(out);
+                        return false;
+                    }
+        }
+
     double lo[3], hi[3];
     meshlist_bounds(&out->stock, lo, hi);
     double dz = 0;
@@ -127,6 +147,14 @@ void models_free(Models *m)
     meshlist_free(&m->fixtures);
 }
 
+/* Case-insensitive, for ASCII extensions. */
+static bool same_extension(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++)
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return false;
+    return *a == *b;
+}
+
 bool models_inspect(const char *path, ObjectInfo **out, int *count, Error *err)
 {
     *out = NULL;
@@ -134,9 +162,9 @@ bool models_inspect(const char *path, ObjectInfo **out, int *count, Error *err)
     MeshList list = {0};
     char unit[16] = "unknown";
     size_t n = strlen(path);
-    if (n >= 4 && strcmp(path + n - 4, ".3mf") == 0) {
+    if (n >= 4 && same_extension(path + n - 4, ".3mf")) {
         if (!threemf_read(path, &list, unit, err)) return false;
-    } else if (n >= 4 && strcmp(path + n - 4, ".stl") == 0) {
+    } else if (n >= 4 && same_extension(path + n - 4, ".stl")) {
         Mesh m;
         if (!stl_read(path, &m, err)) return false;
         LIST_PUSH(&list, m);

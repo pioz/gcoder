@@ -259,9 +259,10 @@ bool heightmap_matches_footprint(const HeightMap *target, const Shape *footprint
 /* ---- cutting ---- */
 
 /* Applies the first `fraction` of the segment. Returns true when material was removed by more than
-   TOUCH_EPS; *hit (when not NULL) is then the removed cell nearest the segment's start. */
+   TOUCH_EPS; *hit (when not NULL) is then the removed cell nearest the segment's start. `taken`
+   (when not NULL) holds per cell the most material one move has taken off above the tool tip. */
 static bool apply_segment(HeightMap *h, const Segment *s, double fraction, double r, double stock_bottom,
-                          double hit[2])
+                          double hit[2], float *taken)
 {
     if (!(fraction > 0)) return false;
     if (fraction > 1) fraction = 1;
@@ -311,6 +312,8 @@ static bool apply_segment(HeightMap *h, const Segment *s, double fraction, doubl
             /* Z is linear in t: the lowest tip is at one end of the covered interval */
             double z = fmin(sz + lo * dz, sz + hi * dz);
             /* a tip at the bottom leaves no material: through_extra may be 0 */
+            if (taken && row[ix] != h->floor && row[ix] - z > taken[(size_t)iy * (size_t)g->nx + (size_t)ix])
+                taken[(size_t)iy * (size_t)g->nx + (size_t)ix] = (float)(row[ix] - z);
             if (h->voids)
                 for (int k = h->voids->first[(size_t)iy * (size_t)g->nx + (size_t)ix]; k >= 0; k = h->voids->items[k].next) {
                     const Gap *gap = &h->voids->items[k];
@@ -332,7 +335,7 @@ static bool apply_segment(HeightMap *h, const Segment *s, double fraction, doubl
 
 bool sim_apply(HeightMap *h, const Segment *s, double fraction, double tool_radius, double stock_bottom)
 {
-    bool touched = apply_segment(h, s, fraction, tool_radius, stock_bottom, NULL);
+    bool touched = apply_segment(h, s, fraction, tool_radius, stock_bottom, NULL, NULL);
     return touched && !s->cutting;
 }
 
@@ -765,22 +768,49 @@ static void check_leftover(const HeightMap *res, const HeightMap *target, double
     leftovers_free(&L);
 }
 
+/* Reports the deepest cut taken in one move, where it is deeper than `limit` over a whole 3 x 3 block
+   of cells: the planner keeps every pass within depth_per_pass, and this is the check that it did. */
+static void check_deep_cut(const Grid *g, const float *taken, double limit, double depth_per_pass, IssueList *issues)
+{
+    double worst = 0, at[2] = { 0, 0 };
+    for (int iy = 1; iy + 1 < g->ny; iy++)
+        for (int ix = 1; ix + 1 < g->nx; ix++) {
+            float least = taken[(size_t)iy * (size_t)g->nx + (size_t)ix];
+            if (!(least > limit)) continue;
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    float t = taken[(size_t)(iy + dy) * (size_t)g->nx + (size_t)(ix + dx)];
+                    if (t < least) least = t;
+                }
+            if (least > limit && least > worst) { worst = least; at[0] = cell_x(g, ix); at[1] = cell_y(g, iy); }
+        }
+    if (worst > 0)
+        issue_add(issues, SEV_ERROR, "deep_cut", at,
+                  "one pass takes %.2f mm of material near (%.3f, %.3f): more than depth_per_pass %.2f",
+                  worst, at[0], at[1], depth_per_pass);
+}
+
 void sim_verify(const HeightMap *stock, const HeightMap *target, const SegmentList *segs,
                 double stock_bottom, const Config *cfg, HeightMap *result, IssueList *issues)
 {
     double r = tool_radius(cfg), tol = cfg->tolerance;
     heightmap_copy(stock, result);
     bool reported = false;
+    size_t cells = cell_count(&result->grid);
+    float *taken = calloc(cells ? cells : 1, sizeof *taken);
+    if (!taken) abort();
     for (int i = 0; i < segs->count; i++) {
         const Segment *s = &segs->items[i];
         double hit[2];
-        bool touched = apply_segment(result, s, 1.0, r, stock_bottom, hit);
+        bool touched = apply_segment(result, s, 1.0, r, stock_bottom, hit, s->cutting ? taken : NULL);
         if (touched && !s->cutting && !reported) {
             reported = true;
             issue_add(issues, SEV_ERROR, "rapid_in_material", hit,
                       "rapid move on gcode line %d goes through material near (%.3f, %.3f)", s->line, hit[0], hit[1]);
         }
     }
+    check_deep_cut(&result->grid, taken, cfg->depth_per_pass + tol, cfg->depth_per_pass, issues);
+    free(taken);
     size_t n = cell_count(&result->grid);
     int *labels = malloc((n ? n : 1) * sizeof *labels);
     unsigned char *mask = malloc(n ? n : 1);

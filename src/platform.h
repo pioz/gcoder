@@ -5,7 +5,12 @@
 #include <stddef.h>
 
 /* The few things that differ between POSIX systems and Windows. Paths inside gcoder always use '/';
-   Windows accepts it everywhere a file is opened. */
+   Windows accepts it everywhere a file is opened. Every path is UTF-8, on Windows too. */
+
+/* Call first in main. On Windows it makes the C library read file names as UTF-8 and returns the
+   command line as UTF-8 (argv there is in the ANSI code page, which cannot hold every name); the
+   result lives until the program ends. Elsewhere it returns argv. */
+char **platform_start(int *argc, char **argv);
 
 /* Turns every '\\' into '/' on Windows; does nothing elsewhere, where '\\' is a legal name character. */
 void path_normalize(char *path);

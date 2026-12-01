@@ -393,6 +393,122 @@ TEST(ascii_stl_bad_vertex_is_error)
     tmp_end(f, 1);
 }
 
+/* XML allows ' for quotes and white space around =, and names may hold entities and a > sign. */
+TEST(threemf_attributes_in_any_valid_form)
+{
+    tmp_begin();
+    char p[512]; MeshList l; char unit[16]; Error e = {{0}};
+    tmp_path(p, sizeof p, "q.3mf");
+    write_3mf(p, "<model unit='millimeter'><resources>\n"
+                 "<object id = \"7\" name=\"a &amp; b > c\"><mesh><vertices>\n"
+                 "<vertex x='0' y='0' z='0'/><vertex x = \"2.5\" y=\"0\" z=\"0\"/><vertex  z=\"1\"  y='3' x=\"0\" />\n"
+                 "</vertices><triangles><triangle v1='0' v2 ='1' v3= '2'/></triangles></mesh></object>\n"
+                 "</resources><build><item objectid='7'/></build></model>");
+    bool ok = threemf_read(p, &l, unit, &e);
+    if (!ok) fprintf(stderr, "%s\n", e.msg);
+    CHECK(ok);
+    if (ok) {
+        CHECK(l.count == 1 && l.items[0].nv == 3 && l.items[0].nt == 1);
+        CHECK(strcmp(l.items[0].name, "a & b > c") == 0);
+        CHECK(strcmp(unit, "millimeter") == 0);
+        double lo[3], hi[3];
+        mesh_bounds(&l.items[0], lo, hi);
+        CHECK_NEAR(hi[0], 2.5, 1e-12); CHECK_NEAR(hi[1], 3, 1e-12); CHECK_NEAR(hi[2], 1, 1e-12);
+        meshlist_free(&l);
+    }
+    const char *f[] = { "q.3mf" };
+    tmp_end(f, 1);
+}
+
+/* A coordinate or an index that is missing or is not a number is an error, not a silent zero. */
+TEST(threemf_missing_or_bad_number_is_error)
+{
+    const char *tail = "<triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\"/></triangles>" OBJ_TAIL
+                       "<build><item objectid=\"1\"/></build></model>";
+    const char *heads[] = {
+        "<vertex y=\"0\" z=\"0\"/>", "<vertex x=\"abc\" y=\"0\" z=\"0\"/>", "<vertex x=\"nan\" y=\"0\" z=\"0\"/>",
+        "<vertex x=\"\" y=\"0\" z=\"0\"/>",
+    };
+    for (size_t i = 0; i < sizeof heads / sizeof *heads; i++) {
+        char xml[1024];
+        snprintf(xml, sizeof xml, "<model unit=\"millimeter\"><resources><object id=\"1\" name=\"a\"><mesh><vertices>"
+                 "%s<vertex x=\"1\" y=\"0\" z=\"0\"/><vertex x=\"0\" y=\"1\" z=\"0\"/></vertices>%s", heads[i], tail);
+        expect_3mf_error(xml, "3D/3dmodel.model", "<vertex> without valid x, y and z");
+    }
+    expect_3mf_error(OBJ_HEAD "<triangles><triangle v1=\"abc\" v2=\"1\" v3=\"2\"/></triangles>" OBJ_TAIL
+                     "<build><item objectid=\"1\"/></build></model>", "3D/3dmodel.model", "<triangle> without valid");
+    expect_3mf_error(OBJ_HEAD "<triangles><triangle v1=\"0\" v2=\"1.5\" v3=\"2\"/></triangles>" OBJ_TAIL
+                     "<build><item objectid=\"1\"/></build></model>", "3D/3dmodel.model", "<triangle> without valid");
+    expect_3mf_error(OBJ_HEAD "<triangles><triangle v1=\"0\" v2=\"1\" v3=\"2\"/></triangles>" OBJ_TAIL
+                     "<build><item/></build></model>", "3D/3dmodel.model", "no valid objectid");
+}
+
+/* The ASCII reader takes "vertex" as a keyword only, and a facet has three of them. */
+TEST(ascii_stl_keyword_and_facet_size)
+{
+    tmp_begin();
+    char p[512]; Error e = {{0}}; Mesh m;
+    tmp_path(p, sizeof p, "a.stl");
+    FILE *fp = fopen(p, "w");
+    fputs("solid vertex_plate\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n"
+          "endloop\nendfacet\nendsolid vertex_plate\n", fp);
+    fclose(fp);
+    CHECK(stl_read(p, &m, &e));
+    CHECK(m.nt == 1);
+    mesh_free(&m);
+    fp = fopen(p, "w");
+    fputs("solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 1 1 0\nvertex 0 1 0\n"
+          "endloop\nendfacet\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\n"
+          "endloop\nendfacet\nendsolid t\n", fp);
+    fclose(fp);
+    CHECK(!stl_read(p, &m, &e));
+    CHECK_CONTAINS(e.msg, "exactly three vertices");
+    const char *f[] = { "a.stl" };
+    tmp_end(f, 1);
+}
+
+/* A coordinate that is not a finite, sensible number stops the job with a message that says so. */
+TEST(model_with_a_wild_coordinate_is_error)
+{
+    tmp_begin();
+    char sp[512], tp[512];
+    tmp_path(sp, sizeof sp, "s.stl");
+    tmp_path(tp, sizeof tp, "t.stl");
+    write_stl_plate(tp, 60, 30, 3);
+    double bad[2] = { NAN, 1e30 };
+    for (int k = 0; k < 2; k++) {
+        Mesh m = shape_plate(60, 30, 3, NULL, 0, 0);
+        shape_add_caps(&m);
+        m.v[m.nv - 1][0] = bad[k];                         /* a corner of the top face */
+        Error e = {{0}};
+        CHECK(stl_write(sp, &m, &e));
+        mesh_free(&m);
+        Config c;
+        stl_config(&c, sp, tp);
+        Models models; IssueList issues = {0};
+        CHECK(!models_load(&c, &models, &issues, &e));
+        CHECK_CONTAINS(e.msg, "stock body");
+        CHECK_CONTAINS(e.msg, "not a sensible number");
+        issues_free(&issues);
+    }
+    const char *f[] = { "s.stl", "t.stl" };
+    tmp_end(f, 2);
+}
+
+TEST(inspect_accepts_upper_case_extensions)
+{
+    tmp_begin();
+    char p[512];
+    tmp_path(p, sizeof p, "UP.STL");
+    write_stl_plate(p, 60, 30, 3);
+    ObjectInfo *info; int n; Error e = {{0}};
+    CHECK(models_inspect(p, &info, &n, &e));
+    CHECK(n == 1);
+    free(info);
+    const char *f[] = { "UP.STL" };
+    tmp_end(f, 1);
+}
+
 TEST(threemf_triangle_index_out_of_range_is_error)
 {
     expect_3mf_error(OBJ_HEAD "<triangles><triangle v1=\"0\" v2=\"1\" v3=\"9\"/></triangles>" OBJ_TAIL
@@ -517,6 +633,11 @@ int main(void)
     RUN(inspect_lists_names_and_sizes);
     RUN(truncated_binary_stl_is_error);
     RUN(ascii_stl_bad_vertex_is_error);
+    RUN(threemf_attributes_in_any_valid_form);
+    RUN(threemf_missing_or_bad_number_is_error);
+    RUN(ascii_stl_keyword_and_facet_size);
+    RUN(model_with_a_wild_coordinate_is_error);
+    RUN(inspect_accepts_upper_case_extensions);
     RUN(threemf_triangle_index_out_of_range_is_error);
     RUN(threemf_unterminated_comment_is_error);
     RUN(threemf_trailing_bang_is_error);

@@ -37,14 +37,15 @@ tool:
 
 machine:
   spindle_rpm: 10000       # whole number, written as M3 S...
+  spindle_delay: 3.0       # seconds waited after M3 for the spindle to reach its speed; 0: no wait
   feed_xy: 300             # feed for moves in the cutting plane
   feed_z: 100              # feed for moves that go down
   rapid_rate: 1500         # only for the time estimate; G0 runs at the machine's own rate
 
 cut:
-  depth_per_pass: 0.5      # material removed per pass, greater than 0
+  depth_per_pass: 0.5      # material removed per pass, at least 0.01
   through_extra: 0.3       # how far through cuts go below the stock bottom, 0 or more
-  stepover: 0.4            # pocket stepover as a fraction of the tool diameter, in (0, 1]
+  stepover: 0.4            # pocket stepover as a fraction of the tool diameter, 0.01 to 1
   direction: climb         # climb | conventional
   safe_clearance: 5.0      # travel height above the tallest of stock and fixtures, 0 or more
   fixture_clearance: 1.0   # free space kept between the cutter and a fixture, 0 or more

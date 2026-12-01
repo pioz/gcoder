@@ -211,6 +211,33 @@ TEST(ramp_is_written_as_a_slope)
     result_free(&r);
 }
 
+/* A job that fails still shows the warnings gathered before the failure: here the one that explains it. */
+TEST(warnings_are_shown_when_the_job_fails)
+{
+    Dir d = make_dir(", units: m", "2");
+    write_stl(&d, "stock", plate());
+    write_stl(&d, "target", plate());
+    char *argv[] = { "gcoder", d.conf };
+    Result r = run(argv, 2);
+    CHECK(r.code == 1);
+    CHECK_CONTAINS(r.err, "too large to verify");
+    CHECK_CONTAINS(r.out, "check models.units");
+    result_free(&r);
+}
+
+TEST(at_needs_a_real_time)
+{
+    Dir d = make_dir("", "2");
+    const char *bad[] = { "nan", "inf", "", "-1", "1x" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+        char *argv[] = { "gcoder", d.conf, "--screenshot", "x.png", "--at", (char *)bad[i] };
+        Result r = run(argv, 6);
+        CHECK(r.code == 1);
+        CHECK_CONTAINS(r.err, "--at needs a time in seconds");
+        result_free(&r);
+    }
+}
+
 TEST(nothing_to_cut)
 {
     Dir d = make_dir("", "2");
@@ -486,7 +513,7 @@ TEST(help_lists_every_key_of_the_example_config)
         CHECK(same);
     }
     if (f) fclose(f);
-    CHECK(keys == 28);   /* 5 sections + output + 22 settings */
+    CHECK(keys == 29);   /* 5 sections + output + 23 settings */
     result_free(&r);
 }
 
@@ -784,6 +811,8 @@ int main(void)
 {
     RUN(writes_gcode_and_summary);
     RUN(ramp_is_written_as_a_slope);
+    RUN(warnings_are_shown_when_the_job_fails);
+    RUN(at_needs_a_real_time);
     RUN(nothing_to_cut);
     RUN(config_error_goes_to_stderr);
     RUN(tool_too_large_is_error_without_file);

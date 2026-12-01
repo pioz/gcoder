@@ -287,6 +287,42 @@ TEST(arc_chords_stay_within_tolerance)
     segments_free(&sl);
 }
 
+/* With a spindle delay the program dwells right after M3, and everything after it is that much later. */
+TEST(spindle_delay_is_a_dwell_after_m3)
+{
+    const char *moves = "G0 Z5\nM3 S10000\n%sG0 X10\nG1 X20 F300\nM5\nM2\n";
+    char with[256], without[256];
+    snprintf(with, sizeof with, moves, "G4 P2.5\n");
+    snprintf(without, sizeof without, moves, "");
+    SegmentList a = { 0 }, b = { 0 };
+    Error err = { { 0 } };
+    CHECK(gcode_parse(with, 1500, &a, &err));
+    CHECK(gcode_parse(without, 1500, &b, &err));
+    CHECK(a.count == b.count && a.count == 2);
+    if (a.count == 2 && b.count == 2) {
+        CHECK_NEAR(a.items[0].t_end - b.items[0].t_end, 2.5, 1e-9);
+        CHECK_NEAR(a.items[1].t_end - b.items[1].t_end, 2.5, 1e-9);
+    }
+    segments_free(&a); segments_free(&b);
+    const char *bad[] = { "G0 Z5\nG4\n", "G0 Z5\nG1 X5 P2 F100\n", "G0 Z5\nG4 P-1\n", "G0 Z5\nG4 P1 X5\n" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) CHECK(!gcode_parse(bad[i], 1500, &a, &err));
+
+    Config cfg = make_cfg();
+    Toolpath tp = { 0 };
+    FeatureList none = { 0 };
+    tp.safe_z = 5;
+    StrBuf out = { 0 };
+    cfg.spindle_delay = 3;
+    gcode_write(&tp, &none, &cfg, &out);
+    CHECK_CONTAINS(out.data, "M3 S18000\nG4 P3\n");
+    sb_free(&out);
+    memset(&out, 0, sizeof out);
+    cfg.spindle_delay = 0;
+    gcode_write(&tp, &none, &cfg, &out);
+    CHECK(strstr(out.data, "G4") == NULL);
+    sb_free(&out);
+}
+
 TEST(durations_use_feed_and_rapid_rate)
 {
     SegmentList sl = { 0 };
@@ -352,6 +388,7 @@ int main(void)
     RUN(round_trip_end_points);
     RUN(tiny_arc_is_not_rejected_or_mangled);
     RUN(arc_chords_stay_within_tolerance);
+    RUN(spindle_delay_is_a_dwell_after_m3);
     RUN(durations_use_feed_and_rapid_rate);
     RUN(segments_carry_line_numbers);
     RUN(unknown_word_is_error_with_line);
