@@ -79,6 +79,32 @@ bool path_cwd(char *out, size_t size)
     return fits;
 }
 
+bool path_full(const char *path, char *out, size_t size)
+{
+    wchar_t *wide = widen(path), full[1024];
+    if (!wide) return false;
+    DWORD n = GetFullPathNameW(wide, sizeof full / sizeof *full, full, NULL);
+    free(wide);
+    if (n == 0 || n >= sizeof full / sizeof *full) return false;
+    char *s = narrow(full);
+    bool fits = s && strlen(s) < size;
+    if (fits) {
+        memcpy(out, s, strlen(s) + 1);
+        path_normalize(out);
+    }
+    free(s);
+    return fits;
+}
+
+bool path_is_file(const char *path)
+{
+    wchar_t *wide = widen(path);
+    if (!wide) return false;
+    DWORD attrs = GetFileAttributesW(wide);
+    free(wide);
+    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 static bool file_identity(const char *path, BY_HANDLE_FILE_INFORMATION *info)
 {
     wchar_t *wide = widen(path);
@@ -122,6 +148,19 @@ void path_normalize(char *path) { (void)path; }
 bool path_is_absolute(const char *path) { return path[0] == '/'; }
 
 bool path_cwd(char *out, size_t size) { return getcwd(out, size) != NULL; }
+
+bool path_full(const char *path, char *out, size_t size)
+{
+    if (path[0] == '/') return (size_t)snprintf(out, size, "%s", path) < size;
+    char cwd[1024];
+    return getcwd(cwd, sizeof cwd) != NULL && (size_t)snprintf(out, size, "%s/%s", cwd, path) < size;
+}
+
+bool path_is_file(const char *path)
+{
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
 
 bool path_same_file(const char *a, const char *b)
 {

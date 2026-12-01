@@ -9,20 +9,21 @@
 /* Playback of parsed gcode on a heightmap: the material left at any time t, reachable by seeking in
    either direction. Segment i runs from the previous segment's t_end (0 for the first) to its own
    t_end. The committed state always sits on a segment boundary; the segment under the playhead is
-   applied with its fraction on a scratch copy. Full heightmap snapshots are kept every interval
-   segments (and at t = 0), so seeking backwards restores the latest snapshot at or before the target
-   and replays from there; seeking forwards replays from the current state. No rendering here. */
+   applied with its fraction on a scratch copy. For every interval of segments playback has run
+   through, the cells it changed are kept with their values before and after: seeking back undoes the
+   intervals down to the one that holds the target and replays from there; seeking forward over
+   intervals already seen redoes them. No rendering here. */
 
-#define PLAYER_SNAPSHOT_SEGMENTS 500                     /* default snapshot interval */
-#define PLAYER_SNAPSHOT_BUDGET ((size_t)512 << 20)      /* bytes of snapshots at most */
+#define PLAYER_SNAPSHOT_SEGMENTS 500                     /* default interval */
+#define PLAYER_SNAPSHOT_BUDGET ((size_t)512 << 20)      /* bytes of change logs at most */
 
 typedef struct Player Player;
 
-/* stock and segs must outlive the player (stock is the t = 0 snapshot; it is never modified).
-   The interval is PLAYER_SNAPSHOT_SEGMENTS, widened until the snapshots fit PLAYER_SNAPSHOT_BUDGET. */
+/* stock and segs must outlive the player (stock is the state at t = 0; it is never modified). */
 Player *player_new(const HeightMap *stock, const SegmentList *segs, double tool_radius, double stock_bottom);
-/* As player_new with an explicit interval (>= 1) and snapshot budget: the interval is widened until
-   all snapshots after t = 0 fit in budget_bytes (none fit: only the t = 0 one is used). */
+/* As player_new with an explicit interval (>= 1) and budget for the change logs. Once the logs hold
+   more than budget_bytes no further interval is logged: seeking back from beyond the logged part then
+   starts again from the stock. */
 Player *player_new_with(const HeightMap *stock, const SegmentList *segs, double tool_radius,
                         double stock_bottom, int interval, size_t budget_bytes);
 int player_snapshot_interval(const Player *p);          /* the interval in use */

@@ -18,6 +18,11 @@ void path_normalize(char *path);
 bool path_is_absolute(const char *path);
 /* The current directory, normalized. False when it cannot be read or does not fit. */
 bool path_cwd(char *out, size_t size);
+/* The path made absolute and normalized, whatever form it has ("x", "./x", on Windows also "C:x",
+   which is relative to the current directory of drive C). False when it does not fit. */
+bool path_full(const char *path, char *out, size_t size);
+/* True when the path names an existing file that is not a directory. */
+bool path_is_file(const char *path);
 /* Same path, or the same existing file reached by another path (link, relative path, letter case on
    Windows). */
 bool path_same_file(const char *a, const char *b);

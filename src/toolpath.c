@@ -494,16 +494,42 @@ static void pocket_link(Emit *e, const Shape *allowed, const double q[2], double
     else enter(e, q[0], q[1], z, idx);
 }
 
-/* True when the ring, followed by the cutter, passes material: `grown` is the material grown by a
-   tool radius. */
-static bool ring_meets(const Ring *ring, const Shape *grown)
+/* One stage of a pocket in a 3D stock, at depth z: only the stretches of its rings that pass material
+   (`grown` is the material of this depth grown by the tool radius), nearest first. A ring that is
+   all in material is cut whole, from its point nearest the tool. */
+static void cut_pocket_pieces(Emit *e, const Shape *stage, const Shape *grown, const Shape *allowed, bool reverse,
+                              double z, double z_clear, bool cut_before, int idx, bool *first)
 {
-    Shape one = { (Ring *)ring, 1, 1 };
     PolylineList pieces;
-    shape_clip_rings(&one, grown, &pieces);
-    bool meets = pieces.count > 0;
+    shape_clip_rings(stage, grown, &pieces);
+    bool *done = calloc((size_t)(pieces.count ? pieces.count : 1), sizeof *done);
+    if (!done) abort();
+    for (int left = pieces.count; left > 0; left--) {
+        int best = -1, best_edge = 0;
+        double best_d = INFINITY, best_q[2] = { 0, 0 };
+        for (int i = 0; i < pieces.count; i++) {
+            const Polyline *p = &pieces.items[i];
+            if (done[i] || p->n < 2) continue;
+            Loop l = loop_copy(p->xy, p->n, reverse);
+            int edge = 0;
+            double q[2] = { l.xy[0], l.xy[1] }, d;
+            if (p->closed) d = loop_nearest(&l, e->x, e->y, &edge, q);
+            else d = hypot(q[0] - e->x, q[1] - e->y);
+            free(l.xy);
+            if (d < best_d) { best_d = d; best = i; best_edge = edge; best_q[0] = q[0]; best_q[1] = q[1]; }
+        }
+        if (best < 0) break;
+        done[best] = true;
+        const Polyline *p = &pieces.items[best];
+        Loop l = loop_copy(p->xy, p->n, reverse);
+        pocket_link(e, allowed, best_q, z, z_clear, true, cut_before, idx, *first);
+        *first = false;
+        if (p->closed) cut_loop(e, &l, best_edge, best_q, idx);
+        else for (int i = 1; i < l.n; i++) feed_to(e, l.xy[2 * i], l.xy[2 * i + 1], e->z, idx);
+        free(l.xy);
+    }
+    free(done);
     polylinelist_free(&pieces);
-    return meets;
 }
 
 /* At every depth: the offsets of the allowed tool-centre area from the innermost outwards, then its
@@ -513,8 +539,8 @@ static bool ring_meets(const Ring *ring, const Shape *grown)
    it, such as a counterbore around a hole the stock already has, is still cut. The region is grown
    by the tolerance before the rest of the stock is taken away, because its edge follows the stock's
    only within the tolerance.
-   In a 3D stock the material is not at every height: at each depth the rings that pass none of it
-   (between this depth and the one before) are left out. */
+   In a 3D stock the material is not at every height: at each depth only the stretches of ring that
+   pass some of it (between this depth and the one before) are cut. */
 static void cut_pocket(Emit *e, const Layers *layers, const FeatureList *ordered, int idx, const DoubleList *levels)
 {
     const Feature *f = &ordered->items[idx];
@@ -571,10 +597,12 @@ static void cut_pocket(Emit *e, const Layers *layers, const FeatureList *ordered
         }
         for (int s = 0; s < stages.count; s++) {
             const Shape *st = &stages.items[s];
+            if (layers->stock_is_3d) {
+                cut_pocket_pieces(e, st, &grown, &c0, reverse, z, z_prev, lv > 0, idx, &first);
+                continue;
+            }
             bool *done = calloc((size_t)st->count, sizeof *done);
             if (!done) abort();
-            for (int i = 0; layers->stock_is_3d && i < st->count; i++)
-                if (!ring_meets(&st->items[i], &grown)) done[i] = true;
             for (int left = st->count; left > 0; left--) {
                 int best = -1, edge = 0;
                 double best_d = INFINITY, q[2] = { 0, 0 };

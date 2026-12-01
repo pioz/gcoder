@@ -46,6 +46,8 @@ static void add_tri(Mesh *m, int *cap, const double a[3], const double b[3], con
     m->nt++;
 }
 
+#define MAX_STL_BYTES 1000000000L   /* far more than any part; a larger "file" is not one */
+
 bool stl_read(const char *path, Mesh *out, Error *err)
 {
     memset(out, 0, sizeof *out);
@@ -54,9 +56,14 @@ bool stl_read(const char *path, Mesh *out, Error *err)
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
+    /* a directory opens too on some systems, and then reports a nonsense size */
+    if (size < 0 || size > MAX_STL_BYTES) {
+        fclose(f);
+        return fail(err, "cannot read STL file %s", path);
+    }
     unsigned char *buf = malloc((size_t)size + 1);
     if (!buf) abort();
-    if (size < 0 || fread(buf, 1, (size_t)size, f) != (size_t)size) {
+    if (fread(buf, 1, (size_t)size, f) != (size_t)size) {
         free(buf); fclose(f);
         return fail(err, "cannot read STL file %s", path);
     }
