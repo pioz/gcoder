@@ -286,12 +286,13 @@ output: part.nc           # default: the config path with .nc
 | `tool.diameter` | required | Diameter of the flat end mill, mm, greater than 0. |
 | `tool.flute_length` | `8` | Cutting length, mm. A feature that needs a deeper cut is an error. |
 | `machine.spindle_rpm` | `10000` | Whole number; written as `M3 S...`. |
+| `machine.spindle_delay` | `3` | Seconds to wait after `M3` before the first move, written as `G4 P...`. GRBL does not wait for the spindle to reach its speed by itself. `0` writes no wait: use it when the spindle is switched on by hand. |
 | `machine.feed_xy` | `300` | mm/min for moves in the cutting plane. |
 | `machine.feed_z` | `100` | mm/min for moves that go down. |
 | `machine.rapid_rate` | `1500` | mm/min. Used only for the time estimate and the player's timing; the gcode uses `G0`, which runs at the machine's own rapid rate. |
-| `cut.depth_per_pass` | `0.5` | mm removed per pass, greater than 0. |
+| `cut.depth_per_pass` | `0.5` | mm removed per pass, at least 0.01. |
 | `cut.through_extra` | `0.3` | mm cut below the stock bottom on through features, 0 or more. |
-| `cut.stepover` | `0.4` | Pocket stepover as a fraction of the tool diameter, in (0, 1]. |
+| `cut.stepover` | `0.4` | Pocket stepover as a fraction of the tool diameter, 0.01 to 1. |
 | `cut.direction` | `climb` | `climb` or `conventional`, relative to the part being kept (walls of a pocket, outline of a contour, rim of a bore). |
 | `cut.safe_clearance` | `5` | mm above the tallest of stock and fixtures for travel moves, 0 or more. |
 | `cut.fixture_clearance` | `1` | mm of free space required between the cutter and a fixture, 0 or more. |
@@ -462,6 +463,7 @@ gcode file, and the program is still produced, so read each one before you cut.
 | `gouge N mm deep into the finished part near (x, y)` | The simulation shows the program cutting into the finished part by more than `cut.tolerance` plus half a simulation cell. The largest area is reported. |
 | `material left, up to N mm thick, near (x, y): more than max_residue M` | Stock that should have gone is still there, and more than `max_residue`. Read as the thickness of a skin along a wall; if the region is not a thin skin the message gives its height and its area. |
 | `rapid move on gcode line N goes through material near (x, y)` | A `G0` move would run into stock. |
+| `one pass takes D mm of material near (x, y): more than depth_per_pass P` | A cutting move takes off more than `cut.depth_per_pass` (plus the tolerance) at once. The planner never means to: report it. |
 
 ### Warnings
 

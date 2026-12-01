@@ -16,6 +16,7 @@ typedef struct {
     double offset_x, offset_y; ZZero z_zero;      /* defaults 0, 0, ZERO_MODEL */
     double tool_diameter, flute_length;           /* flute_length default 8.0 */
     int spindle_rpm; double feed_xy, feed_z, rapid_rate;   /* 10000, 300, 100, 1500 */
+    double spindle_delay;         /* 3.0: seconds waited after the spindle starts; 0: no wait */
     double depth_per_pass, through_extra, stepover;        /* 0.5, 0.3, 0.4 */
     Direction direction;                                   /* DIR_CLIMB */
     double safe_clearance, fixture_clearance, tolerance;   /* 5.0, 1.0, 0.05 */
@@ -34,5 +35,7 @@ static inline double tool_radius(const Config *c) { return c->tool_diameter / 2;
 
 /* Radial precision of every finishing path (mm): never loosened. */
 #define FINISH_PRECISION 0.005
+#define MIN_DEPTH_PER_PASS 0.01    /* mm */
+#define MIN_STEPOVER 0.01          /* fraction of the tool diameter */
 
 #endif

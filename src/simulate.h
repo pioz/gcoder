@@ -49,6 +49,9 @@ bool sim_apply(HeightMap *h, const Segment *s, double fraction, double tool_radi
 
 /* Replays every segment on a copy of `stock` into *result (overwritten), then appends issues:
    - rapid_in_material (error, once);
+   - deep_cut (error, once): a cutting move takes off more than cfg->depth_per_pass + tolerance of
+     material at once, over an area at least three cells wide both ways (a film of stock thinner
+     than that beside a cut is not a deep cut);
    - loose_piece (warning; the piece is removed from *result);
    - gouge (error): material below the target by more than tolerance, reaching farther than
      tolerance + cell / 2 into the target from where the target is lower;

@@ -117,10 +117,14 @@ bool job_run(const char *config_path, Job *job, Error *err)
 
 failed:
     {
+        /* the config and the warnings gathered so far outlive the failure */
         Config keep = job->cfg;
+        IssueList issues = job->issues;
+        memset(&job->issues, 0, sizeof job->issues);
         release(job);
         memset(job, 0, sizeof *job);
         job->cfg = keep;
+        job->issues = issues;
     }
     return false;
 }

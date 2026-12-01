@@ -65,6 +65,9 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(gcoder_core PUBLIC m)
 endif()
 target_compile_options(gcoder_core PRIVATE ${GCODER_WARNINGS})
+if(WIN32)
+    target_link_libraries(gcoder_core PUBLIC shell32)     # CommandLineToArgvW, in platform.c
+endif()
 
 add_executable(gcoder src/main.c src/viewer.c)
 target_link_libraries(gcoder PRIVATE gcoder_core raylib)

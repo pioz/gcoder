@@ -1,12 +1,55 @@
 #include "platform.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef _WIN32
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
+#include <locale.h>
+
+/* UTF-8 to UTF-16, malloc'd; NULL when the text is not valid UTF-8. */
+static wchar_t *widen(const char *s)
+{
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    if (n <= 0) return NULL;
+    wchar_t *w = malloc((size_t)n * sizeof *w);
+    if (!w) abort();
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
+    return w;
+}
+
+/* UTF-16 to UTF-8, malloc'd. */
+static char *narrow(const wchar_t *w)
+{
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (n <= 0) return NULL;
+    char *s = malloc((size_t)n);
+    if (!s) abort();
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL);
+    return s;
+}
+
+char **platform_start(int *argc, char **argv)
+{
+    /* the universal C runtime then takes the names given to fopen and remove as UTF-8 */
+    setlocale(LC_CTYPE, ".UTF-8");
+    int n = 0;
+    wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (!wide || n < 1) return argv;
+    char **out = calloc((size_t)n + 1, sizeof *out);
+    if (!out) abort();
+    for (int i = 0; i < n; i++) {
+        out[i] = narrow(wide[i]);
+        if (!out[i]) { LocalFree(wide); return argv; }
+    }
+    LocalFree(wide);
+    *argc = n;
+    return out;
+}
 
 void path_normalize(char *path)
 {
@@ -23,16 +66,26 @@ bool path_is_absolute(const char *path)
 
 bool path_cwd(char *out, size_t size)
 {
-    DWORD n = GetCurrentDirectoryA((DWORD)size, out);
-    if (n == 0 || n >= size) return false;
-    path_normalize(out);
-    return true;
+    wchar_t wide[1024];
+    DWORD n = GetCurrentDirectoryW(sizeof wide / sizeof *wide, wide);
+    if (n == 0 || n >= sizeof wide / sizeof *wide) return false;
+    char *s = narrow(wide);
+    bool fits = s && strlen(s) < size;
+    if (fits) {
+        memcpy(out, s, strlen(s) + 1);
+        path_normalize(out);
+    }
+    free(s);
+    return fits;
 }
 
 static bool file_identity(const char *path, BY_HANDLE_FILE_INFORMATION *info)
 {
-    HANDLE h = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+    wchar_t *wide = widen(path);
+    if (!wide) return false;
+    HANDLE h = CreateFileW(wide, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                            FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(wide);
     if (h == INVALID_HANDLE_VALUE) return false;
     bool ok = GetFileInformationByHandle(h, info) != 0;
     CloseHandle(h);
@@ -50,13 +103,19 @@ bool path_same_file(const char *a, const char *b)
 
 bool file_replace(const char *from, const char *to)
 {
-    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0;
+    wchar_t *wf = widen(from), *wt = widen(to);
+    bool ok = wf && wt && MoveFileExW(wf, wt, MOVEFILE_REPLACE_EXISTING) != 0;
+    free(wf);
+    free(wt);
+    return ok;
 }
 
 #else
 
 #include <sys/stat.h>
 #include <unistd.h>
+
+char **platform_start(int *argc, char **argv) { (void)argc; return argv; }
 
 void path_normalize(char *path) { (void)path; }
 

@@ -19,7 +19,8 @@ typedef struct {
 /* Config -> models -> layers -> heightmaps (the target map checked against the target bodies'
    footprint) -> features -> toolpath -> gcode -> parse -> simulate and verify.
    Returns false only for failures before moves exist (*err says why); the job is then released,
-   except that cfg stays filled in once the config loaded. With no features (target matches stock)
+   except that cfg stays filled in once the config loaded, and issues keeps the warnings gathered
+   before the failure (release them with job_free). With no features (target matches stock)
    it returns true with features.count == 0 and no gcode. Nothing is written to disk. */
 bool job_run(const char *config_path, Job *job, Error *err);
 bool job_rejected(const Job *job);                                /* any SEV_ERROR issue */

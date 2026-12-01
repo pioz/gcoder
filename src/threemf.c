@@ -1,6 +1,7 @@
 #include "threemf.h"
 
 #include <miniz.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -15,35 +16,95 @@ bool threemf_unit_scale(const char *unit, double *mm)
     return false;
 }
 
-/* Returns the value of attribute name inside the tag text [s, e), or NULL. */
+static bool is_space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+/* Returns the value of attribute name inside the tag text [s, e), or NULL. Values may be quoted with
+   " or ', with white space around the = sign, as XML allows. */
 static const char *attr(const char *s, const char *e, const char *name, size_t *len)
 {
     size_t nl = strlen(name);
-    for (const char *p = s; p < e; p++) {
-        if (p[0] == '"') {           /* skip quoted values */
-            p++;
-            while (p < e && *p != '"') p++;
-            continue;
-        }
-        if ((p == s || p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\n' || p[-1] == '\r') &&
-            (size_t)(e - p) > nl + 2 && strncmp(p, name, nl) == 0 && p[nl] == '=' && p[nl + 1] == '"') {
-            const char *v = p + nl + 2;
-            const char *q = v;
-            while (q < e && *q != '"') q++;
-            *len = (size_t)(q - v);
+    const char *p = s;
+    while (p < e) {
+        while (p < e && is_space(*p)) p++;
+        const char *key = p;
+        while (p < e && !is_space(*p) && *p != '=' && *p != '/' && *p != '>' && *p != '"' && *p != '\'') p++;
+        size_t kl = (size_t)(p - key);
+        if (kl == 0) { p++; continue; }
+        while (p < e && is_space(*p)) p++;
+        if (p >= e || *p != '=') continue;
+        p++;
+        while (p < e && is_space(*p)) p++;
+        if (p >= e || (*p != '"' && *p != '\'')) continue;
+        char quote = *p++;
+        const char *v = p;
+        while (p < e && *p != quote) p++;
+        if (kl == nl && strncmp(key, name, nl) == 0) {
+            *len = (size_t)(p - v);
             return v;
         }
+        if (p < e) p++;
     }
     return NULL;
 }
 
+/* The attribute as a finite number; false when it is missing or is not one. */
 static bool attr_num(const char *s, const char *e, const char *name, double *out)
 {
     size_t len;
     const char *v = attr(s, e, name, &len);
-    if (!v) return false;
-    *out = strtod(v, NULL);
+    char buf[64];
+    if (!v || len == 0 || len >= sizeof buf) return false;
+    memcpy(buf, v, len);
+    buf[len] = '\0';
+    char *end;
+    double d = strtod(buf, &end);
+    while (is_space(*end)) end++;
+    if (end == buf || *end || !isfinite(d)) return false;
+    *out = d;
     return true;
+}
+
+/* The attribute as a whole number that is not negative. */
+static bool attr_index(const char *s, const char *e, const char *name, int *out)
+{
+    double d;
+    if (!attr_num(s, e, name, &d) || d < 0 || d > 2147483647.0 || d != floor(d)) return false;
+    *out = (int)d;
+    return true;
+}
+
+/* The end of the tag that starts at p: the first > outside a quoted value. */
+static const char *tag_end(const char *p, const char *end)
+{
+    char quote = 0;
+    for (; p < end; p++) {
+        if (quote) { if (*p == quote) quote = 0; }
+        else if (*p == '"' || *p == '\'') quote = *p;
+        else if (*p == '>') return p;
+    }
+    return NULL;
+}
+
+/* Copies an attribute value into dst, decoding the five predefined XML entities. */
+static void copy_text(char *dst, size_t size, const char *v, size_t len)
+{
+    static const struct { const char *name; char c; } ent[] = {
+        { "&amp;", '&' }, { "&lt;", '<' }, { "&gt;", '>' }, { "&quot;", '"' }, { "&apos;", '\'' },
+    };
+    size_t n = 0;
+    for (size_t i = 0; i < len && n + 1 < size; ) {
+        bool hit = false;
+        for (size_t k = 0; k < sizeof ent / sizeof *ent && !hit; k++) {
+            size_t el = strlen(ent[k].name);
+            if (len - i >= el && strncmp(v + i, ent[k].name, el) == 0) {
+                dst[n++] = ent[k].c;
+                i += el;
+                hit = true;
+            }
+        }
+        if (!hit) dst[n++] = v[i++];
+    }
+    dst[n] = '\0';
 }
 
 typedef struct { int id; Mesh mesh; } Object;
@@ -114,7 +175,7 @@ bool threemf_read(const char *path, MeshList *out, char unit[16], Error *err)
             p = c + 3;
             continue;
         }
-        const char *te = memchr(p, '>', (size_t)(end - p));
+        const char *te = tag_end(p, end);
         if (!te) { ok = fail(err, "%s: unterminated tag in 3D/3dmodel.model", path); break; }
         if (p + 1 < te && (p[1] == '?' || p[1] == '!')) {        /* declaration */
             p = te + 1;
@@ -136,12 +197,13 @@ bool threemf_read(const char *path, MeshList *out, char unit[16], Error *err)
         } else if (IS("object")) {
             Object o;
             memset(&o, 0, sizeof o);
-            double id = 0;
-            attr_num(ne, te, "id", &id);
-            o.id = (int)id;
+            if (!attr_index(ne, te, "id", &o.id)) {
+                ok = fail(err, "%s: an <object> has no valid id", path);
+                break;
+            }
             size_t l;
             const char *nm = attr(ne, te, "name", &l);
-            if (nm) snprintf(o.mesh.name, sizeof o.mesh.name, "%.*s", (int)l, nm);
+            if (nm) copy_text(o.mesh.name, sizeof o.mesh.name, nm, l);
             else snprintf(o.mesh.name, sizeof o.mesh.name, "object%d", o.id);
             LIST_PUSH(&objs, o);
             cur = &objs.items[objs.count - 1];
@@ -150,29 +212,32 @@ bool threemf_read(const char *path, MeshList *out, char unit[16], Error *err)
             ok = fail(err, "3MF components are not supported; export bodies, not nested components");
         } else if (IS("vertex") && cur) {
             double v[3] = {0, 0, 0};
-            attr_num(ne, te, "x", &v[0]);
-            attr_num(ne, te, "y", &v[1]);
-            attr_num(ne, te, "z", &v[2]);
+            if (!attr_num(ne, te, "x", &v[0]) || !attr_num(ne, te, "y", &v[1]) || !attr_num(ne, te, "z", &v[2])) {
+                ok = fail(err, "%s: object \"%s\" has a <vertex> without valid x, y and z", path, cur->mesh.name);
+                break;
+            }
             cur->mesh.v = realloc(cur->mesh.v, (size_t)(cur->mesh.nv + 1) * sizeof *cur->mesh.v);
             if (!cur->mesh.v) abort();
             memcpy(cur->mesh.v[cur->mesh.nv++], v, sizeof v);
         } else if (IS("triangle") && cur) {
-            double a = 0, b = 0, c = 0;
-            attr_num(ne, te, "v1", &a);
-            attr_num(ne, te, "v2", &b);
-            attr_num(ne, te, "v3", &c);
+            int a = 0, b = 0, c = 0;
+            if (!attr_index(ne, te, "v1", &a) || !attr_index(ne, te, "v2", &b) || !attr_index(ne, te, "v3", &c)) {
+                ok = fail(err, "%s: object \"%s\" has a <triangle> without valid v1, v2 and v3", path, cur->mesh.name);
+                break;
+            }
             cur->mesh.t = realloc(cur->mesh.t, (size_t)(cur->mesh.nt + 1) * sizeof *cur->mesh.t);
             if (!cur->mesh.t) abort();
-            cur->mesh.t[cur->mesh.nt][0] = (int)a;
-            cur->mesh.t[cur->mesh.nt][1] = (int)b;
-            cur->mesh.t[cur->mesh.nt][2] = (int)c;
+            cur->mesh.t[cur->mesh.nt][0] = a;
+            cur->mesh.t[cur->mesh.nt][1] = b;
+            cur->mesh.t[cur->mesh.nt][2] = c;
             cur->mesh.nt++;
         } else if (IS("item")) {
             Item it;
             memset(&it, 0, sizeof it);
-            double id = 0;
-            attr_num(ne, te, "objectid", &id);
-            it.objectid = (int)id;
+            if (!attr_index(ne, te, "objectid", &it.objectid)) {
+                ok = fail(err, "%s: a build <item> has no valid objectid", path);
+                break;
+            }
             size_t l;
             const char *tf = attr(ne, te, "transform", &l);
             if (tf && !parse_transform(tf, l, &it))

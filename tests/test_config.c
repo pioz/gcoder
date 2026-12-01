@@ -99,7 +99,7 @@ TEST(full_config_parses_every_key)
     CHECK(load("models: {stock: a.stl, target: b.stl, units: in, up_axis: y}\n"
                "origin: {offset: [1.5, -2], z_zero: stock_bottom}\n"
                "tool: {diameter: 3, flute_length: 10}\n"
-               "machine: {spindle_rpm: 12000, feed_xy: 200, feed_z: 50, rapid_rate: 1000}\n"
+               "machine: {spindle_rpm: 12000, spindle_delay: 1.5, feed_xy: 200, feed_z: 50, rapid_rate: 1000}\n"
                "cut: {depth_per_pass: 1, through_extra: 0, stepover: 1, direction: conventional,\n"
                "      safe_clearance: 3, fixture_clearance: 0, tolerance: 0.1, max_residue: 0.2}\n"
                "output: out.nc\n", &c, &e, dir, sizeof dir));
@@ -127,6 +127,8 @@ TEST(invalid_values_are_errors)
         { ", units: km", "2", "", "", "models.units" },
         { "", "2", "through_extra: -1", "", "cut.through_extra" },
         { "", "2", "stepover: 0", "", "cut.stepover" },
+        { "", "2", "stepover: 0.001", "", "cut.stepover" },
+        { "", "2", "depth_per_pass: 1e-7", "", "cut.depth_per_pass" },
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
         char yaml[512]; Config c; Error e; char dir[TEST_DIR_MAX];
@@ -219,6 +221,8 @@ TEST(example_config_shows_the_defaults)
     CHECK(ex.feed_xy == min.feed_xy);
     CHECK(ex.feed_z == min.feed_z);
     CHECK(ex.rapid_rate == min.rapid_rate);
+    CHECK(ex.spindle_delay == min.spindle_delay);
+    CHECK(min.spindle_delay == 3.0);
     CHECK(ex.depth_per_pass == min.depth_per_pass);
     CHECK(ex.through_extra == min.through_extra);
     CHECK(ex.stepover == min.stepover);

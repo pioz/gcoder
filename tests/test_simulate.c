@@ -94,7 +94,10 @@ static Run verify_gcode_on(Mesh stock, Mesh target, const char *text, const Conf
     ok = gcode_parse(text, cfg->rapid_rate, &r.c.segments, &r.c.err);
     if (!ok) fprintf(stderr, "%s\n", r.c.err.msg);
     CHECK(ok);
-    if (ok) run_verify(&r, cfg);
+    /* hand-written programs cut at full depth in one pass: that is not what they are about */
+    Config deep = *cfg;
+    deep.depth_per_pass = 100;
+    if (ok) run_verify(&r, &deep);
     return r;
 }
 
@@ -732,6 +735,39 @@ TEST(skipped_feature_is_leftover_error)
     run_free(&r);
 }
 
+/* A pass that takes more than depth_per_pass of material at once is an error, wherever it comes from:
+   here a hand-written slot cut 2 mm deep in one go, with 0.5 mm allowed. */
+TEST(pass_deeper_than_depth_per_pass_is_error)
+{
+    Config cfg = make_cfg();
+    Mesh stock = plate(), target = plate();
+    Case c;
+    CHECK(case_plan(&stock, &target, NULL, &cfg, &c));
+    mesh_free(&stock); mesh_free(&target);
+    const char *deep = "G21 G90 G17 G94\nG0 Z5.000\nM3 S10000\nG0 X10.000 Y15.000\nG1 Z-2.000 F100\nG1 X20.000 F300\nG0 Z5.000\nM5\nM2\n";
+    const char *fine = "G21 G90 G17 G94\nG0 Z5.000\nM3 S10000\nG0 X10.000 Y15.000\nG1 Z-0.500 F100\nG1 X20.000 F300\n"
+                       "G1 Z-1.000 F100\nG1 X10.000 F300\nG0 Z5.000\nM5\nM2\n";
+    const char *texts[2] = { deep, fine };
+    for (int k = 0; k < 2; k++) {
+        SegmentList segs = { 0 };
+        IssueList issues = { 0 };
+        HeightMap st, tg, res;
+        CHECK(gcode_parse(texts[k], cfg.rapid_rate, &segs, &c.err));
+        heightmap_from_layers(&c.layers, false, tool_radius(&cfg), &st);
+        heightmap_from_layers(&c.layers, true, tool_radius(&cfg), &tg);
+        sim_verify(&st, &tg, &segs, c.layers.stock_bottom, &cfg, &res, &issues);
+        CHECK_ISSUES(count_issues(&issues, "deep_cut", SEV_ERROR) == (k == 0 ? 1 : 0), &issues);
+        if (k == 0) {
+            const Issue *is = find_issue(&issues, "deep_cut", SEV_ERROR);
+            CHECK(is && strstr(is->message, "2.00 mm") != NULL);
+        }
+        heightmap_free(&st); heightmap_free(&tg); heightmap_free(&res);
+        segments_free(&segs);
+        issues_free(&issues);
+    }
+    case_free(&c);
+}
+
 TEST(rapid_through_material_is_error)
 {
     Config cfg = make_cfg();
@@ -974,6 +1010,7 @@ static void verify_pocket(double d, double deg, double overcut, double z, IssueL
     Config cfg = make_cfg();
     cfg.tool_diameter = d;
     cfg.max_residue = 0.25 * d;
+    cfg.depth_per_pass = 100;                    /* one pass at full depth: not what this is about */
     HeightMap st, tg, res;
     double cell = sim_cell(d);
     pocket_map(&st, &f, cell, false);
@@ -1269,6 +1306,7 @@ int main(void)
     RUN(slot_narrower_than_tool_is_leftover_error);
     RUN(gouging_gcode_is_error);
     RUN(skipped_feature_is_leftover_error);
+    RUN(pass_deeper_than_depth_per_pass_is_error);
     RUN(rapid_through_material_is_error);
     RUN(spoilboard_overcut_is_not_a_gouge);
     RUN(wall_overcut_of_two_cells_is_gouge);

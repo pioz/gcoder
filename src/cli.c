@@ -66,13 +66,14 @@ static void help(FILE *f)
         "  flute_length       default 8.0    usable cutting depth; a feature that needs more is an error\n"
         "machine:\n"
         "  spindle_rpm        default 10000  whole number, written as M3 S...\n"
+        "  spindle_delay      default 3.0    seconds waited after M3 for the spindle to reach its speed; 0: no wait\n"
         "  feed_xy            default 300    feed for moves in the cutting plane\n"
         "  feed_z             default 100    feed for moves that go down\n"
         "  rapid_rate         default 1500   only for the time estimate; G0 runs at the machine's rate\n"
         "cut:\n"
-        "  depth_per_pass     default 0.5    material removed per pass, greater than 0\n"
+        "  depth_per_pass     default 0.5    material removed per pass, at least 0.01\n"
         "  through_extra      default 0.3    how far through cuts go below the stock bottom, 0 or more\n"
-        "  stepover           default 0.4    pocket stepover as a fraction of the tool diameter, (0, 1]\n"
+        "  stepover           default 0.4    pocket stepover as a fraction of the tool diameter, 0.01 to 1\n"
         "  direction          default climb  climb | conventional\n"
         "  safe_clearance     default 5.0    travel height above the tallest of stock and fixtures\n"
         "  fixture_clearance  default 1.0    free space kept between the cutter and a fixture\n"
@@ -179,7 +180,10 @@ int cli_main(int argc, char **argv, FILE *out, FILE *errout, ViewerFn viewer)
             char *end;
             shot_at = strtod(argv[++i], &end);
             have_at = true;
-            if (*end || shot_at < 0) { fprintf(errout, "error: --at needs a time in seconds\n"); return 1; }
+            if (end == argv[i] || *end || !(shot_at >= 0) || isinf(shot_at)) {
+                fprintf(errout, "error: --at needs a time in seconds\n");
+                return 1;
+            }
         } else { fprintf(errout, "error: unknown argument '%s'\n", argv[i]); usage(errout); return 1; }
     }
 
@@ -188,6 +192,7 @@ int cli_main(int argc, char **argv, FILE *out, FILE *errout, ViewerFn viewer)
     Job job;
     Error err = { { 0 } };
     if (!job_run(config, &job, &err)) {
+        print_issues(out, &job, SEV_WARNING);     /* one of them may say why */
         fprintf(errout, "error: %s\n", err.msg);
         /* no stale program; when the config did not load its output is unknown: use the default */
         char output[sizeof job.cfg.output];
