@@ -498,6 +498,74 @@ TEST(cut_into_a_slope_is_a_gouge_at_any_angle)
     }
 }
 
+static const double GROOVE[6][2] = { { 0, 3 }, { 4, 3 }, { 8, 1 }, { 12, 1 }, { 16, 3 }, { 20, 3 } };
+
+/* A grooved 3D stock cut shorter: one through contour along the new end, the offcut comes free, the
+   groove (the stock's own sloped faces) is not touched, and no pass runs where the groove is empty. */
+TEST(trim_of_a_3d_stock_is_cut_and_verified)
+{
+    Config cfg = make_cfg();
+    Run r = verify_job(shape_profile_plate(40, GROOVE, 6), shape_profile_plate(30, GROOVE, 6), &cfg);
+    if (r.c.ok) {
+        CHECK(r.c.features.count == 1);
+        if (r.c.features.count == 1) {
+            const Feature *f = &r.c.features.items[0];
+            CHECK(f->kind == FEAT_CONTOUR && f->through);
+            CHECK_NEAR(f->z_top, 0, 1e-9);
+            CHECK_NEAR(f->z_bottom, -3, 1e-9);
+        }
+        CHECK_ISSUES(!issues_have_error(&r.c.issues), &r.c.issues);
+        CHECK_ISSUES(count_issues(&r.c.issues, "loose_piece", SEV_WARNING) == 1, &r.c.issues);
+        CHECK(at(&r.result, 35, 2) == r.result.floor);           /* the offcut */
+        CHECK(at(&r.result, 31, 10) == r.result.floor);          /* the kerf */
+        CHECK_NEAR(at(&r.result, 20, 2), 0, 1e-6);               /* the part: top, groove bottom */
+        CHECK_NEAR(at(&r.result, 20, 10), -2, 1e-6);
+        /* above the groove's bottom (z -2) the cut only runs where the plate is, not across the groove */
+        bool in_groove = false, at_bottom = false;
+        for (int i = 1; i < r.c.toolpath.count; i++) {
+            const Move *m = &r.c.toolpath.items[i], *p = &r.c.toolpath.items[i - 1];
+            if (m->kind != MOVE_FEED) continue;
+            double y = (m->y + p->y) / 2;
+            if (m->z > -1.9 && p->z > -1.9 && m->z < 0 && y > 9 && y < 11 && fabs(m->y - p->y) < 1) in_groove = true;
+            if (m->z < -2.1 && y > 9 && y < 11) at_bottom = true;
+        }
+        CHECK(!in_groove);
+        CHECK(at_bottom);
+    }
+    run_free(&r);
+}
+
+/* A stock with a closed cavity: when a cut breaks through the cavity's roof, the surface there is the
+   cavity's floor, not the tool tip. */
+TEST(cut_into_a_hollow_drops_to_the_material_below)
+{
+    Config cfg = make_cfg();
+    Mesh stock = shape_profile_plate(40, GROOVE, 6), target = shape_profile_plate(30, GROOVE, 6);
+    Loop cavity = loop_rect(5, 16.5, 15, 19.5);
+    shape_add_walls(&stock, cavity, 1, 2);
+    shape_add_walls(&target, cavity, 1, 2);
+    loop_free(&cavity);
+    Layers L;
+    if (build_layers(stock, target, &cfg, &L)) {
+        HeightMap h;
+        heightmap_from_layers(&L, false, tool_radius(&cfg), &h);
+        CHECK(h.voids != NULL);
+        CHECK_NEAR(at(&h, 10, 18), 0, 1e-6);
+        Segment above = seg(8, 18, -0.9, 12, 18, -0.9, true), through = seg(8, 18, -1.0, 12, 18, -1.0, true);
+        sim_apply(&h, &above, 1.0, 0.4, L.stock_bottom);
+        CHECK_NEAR(at(&h, 10, 18), -0.9, 1e-6);                  /* a skin of the roof is left */
+        sim_apply(&h, &through, 1.0, 0.4, L.stock_bottom);
+        CHECK_NEAR(at(&h, 10, 18), -2, 1e-6);                    /* through the roof: the cavity's floor */
+        CHECK_NEAR(at(&h, 10, 17.2), 0, 1e-6);                   /* beside the cut nothing changed */
+        HeightMap copy;
+        heightmap_copy(&h, &copy);
+        CHECK(copy.voids == h.voids);
+        heightmap_free(&copy);
+        heightmap_free(&h);
+        layers_free(&L);
+    }
+}
+
 TEST(window_slug_is_loose_piece_warning)
 {
     Config cfg = make_cfg();
@@ -827,6 +895,7 @@ static void pocket_map(HeightMap *h, const Frame *f, double cell, bool target)
     Grid g = { 20, 5, cell, (int)ceil(20 / cell - 1e-9), (int)ceil(20 / cell - 1e-9) };
     h->grid = g;
     h->floor = -4;
+    h->voids = NULL;
     h->h = malloc((size_t)g.nx * (size_t)g.ny * sizeof *h->h);
     if (!h->h) abort();
     for (int iy = 0; iy < g.ny; iy++)
@@ -1151,6 +1220,8 @@ int main(void)
     RUN(groove_sides_are_cut_along_their_own_slope);
     RUN(body_standing_on_a_slope_is_kept);
     RUN(cut_into_a_slope_is_a_gouge_at_any_angle);
+    RUN(trim_of_a_3d_stock_is_cut_and_verified);
+    RUN(cut_into_a_hollow_drops_to_the_material_below);
     RUN(window_slug_is_loose_piece_warning);
     RUN(sharp_inner_corners_are_leftover_warnings);
     RUN(slot_narrower_than_tool_is_leftover_error);

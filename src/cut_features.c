@@ -11,6 +11,7 @@ typedef struct {
     Feature f;
     bool is_circle;
     bool is_slope;                /* made from a sloped surface, not from the layers' removal */
+    bool is_through;              /* 3D stock: a piece of the layers' `through` */
     int last_layer;
     bool matched;                 /* extended by a region of the layer being processed */
 } Work;
@@ -114,11 +115,22 @@ static void candidates_free(CandidateList *l)
     memset(l, 0, sizeof *l);
 }
 
-/* Splits a layer's removal into candidates: one per target circle that holds pieces, one per other piece. */
-static void layer_candidates(const Layer *L, double tol, CandidateList *out)
+/* Splits a layer's removal into candidates: one per target circle that holds pieces, one per other
+   piece. `through` (3D stock; else NULL) is left out: it is the same in every layer and has its own
+   features. */
+static void layer_candidates(const Layer *L, const Shape *through, double tol, CandidateList *out)
 {
     ShapeList pieces;
-    shape_split(&L->removal, &pieces);
+    if (through) {
+        Shape rest, solid;
+        shape_difference(&L->removal, through, &rest);
+        shape_open(&rest, tol / 2, &solid);
+        shape_split(&solid, &pieces);
+        shape_free(&rest);
+        shape_free(&solid);
+    } else {
+        shape_split(&L->removal, &pieces);
+    }
     CircleList circles = { 0 };
     find_circles(&L->target, tol, &circles);
     int first_circle = out->count;
@@ -163,6 +175,30 @@ static bool reaches_outside(const Shape *region, const Shape *stock, double tol)
     return outer;
 }
 
+/* The Z range of the layers that hold material to cut inside the region; false when none does. */
+static bool cut_extent(const Layers *layers, const Shape *region, double *top, double *bottom)
+{
+    double lo[2], hi[2];
+    shape_bounds(region, lo, hi);
+    bool any = false;
+    for (int i = 0; i < layers->count; i++) {
+        const Layer *L = &layers->items[i];
+        if (shape_is_empty(&L->cut)) continue;
+        double a[2], b[2];
+        shape_bounds(&L->cut, a, b);
+        if (a[0] > hi[0] || b[0] < lo[0] || a[1] > hi[1] || b[1] < lo[1]) continue;
+        Shape x;
+        shape_intersection(&L->cut, region, &x);
+        bool here = shape_area(&x) > 1e-6;
+        shape_free(&x);
+        if (!here) continue;
+        if (!any) *top = L->z_top;
+        *bottom = L->z_bottom;
+        any = true;
+    }
+    return any;
+}
+
 bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Error *err)
 {
     memset(out, 0, sizeof *out);
@@ -170,11 +206,44 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
     WorkList work = { 0 };
     int *top_layer = NULL;        /* parallel to work: layer where each feature starts */
     int top_cap = 0;
+    bool solid = layers->stock_is_3d;
+
+    /* 3D stock: one feature per piece of the cuts that go all the way, over the heights that hold
+       material to cut there. Its walls are the target at any height. */
+    if (solid && layers->count) {
+        ShapeList pieces;
+        shape_split(&layers->through, &pieces);
+        for (int k = 0; k < pieces.count; k++) {
+            Work nw;
+            memset(&nw, 0, sizeof nw);
+            if (!cut_extent(layers, &pieces.items[k], &nw.f.z_top, &nw.f.z_bottom)) continue;
+            shape_copy(&pieces.items[k], &nw.f.region);
+            shape_copy(&layers->items[layers->count - 1].keepout, &nw.f.keepout);
+            shape_copy(&layers->stock_footprint, &nw.f.stock);
+            nw.is_through = true;
+            nw.last_layer = -2;                   /* never extended by a layer's candidate */
+            double cx, cy, radius;
+            /* a whole disc, not a sliver whose outline happens to follow an arc */
+            if (nw.f.region.count == 1 && ring_fit_circle(&nw.f.region.items[0], tol, &cx, &cy, &radius)
+                && shape_area(&nw.f.region) > 0.95 * 3.14159265358979323846 * radius * radius) {
+                nw.is_circle = true;
+                nw.f.cx = cx; nw.f.cy = cy; nw.f.diameter = 2 * radius;
+            }
+            if (work.count == top_cap) {
+                top_cap = top_cap ? top_cap * 2 : 8;
+                top_layer = realloc(top_layer, (size_t)top_cap * sizeof *top_layer);
+                if (!top_layer) abort();
+            }
+            top_layer[work.count] = 0;
+            LIST_PUSH(&work, nw);
+        }
+        shapelist_free(&pieces);
+    }
 
     for (int i = 0; i < layers->count; i++) {
         const Layer *L = &layers->items[i];
         CandidateList cands = { 0 };
-        layer_candidates(L, tol, &cands);
+        layer_candidates(L, solid ? &layers->through : NULL, tol, &cands);
         for (int c = 0; c < work.count; c++) work.items[c].matched = false;
         for (int k = 0; k < cands.count; k++) {
             Candidate *cd = &cands.items[k];
@@ -256,13 +325,20 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
     for (int w = 0; w < work.count && ok; w++) {
         Work *x = &work.items[w];
         Feature *f = &x->f;
-        f->through = !x->is_slope && fabs(f->z_bottom - layers->stock_bottom) <= tol;
+        f->through = solid ? x->is_through : !x->is_slope && fabs(f->z_bottom - layers->stock_bottom) <= tol;
+        if (solid && !x->is_through && !x->is_slope) {
+            /* cleared from the top of the stock down; the material starts where it starts */
+            double top, bottom;
+            if (cut_extent(layers, &f->region, &top, &bottom) && top < f->z_top) f->z_top = top;
+            shape_free(&f->stock);
+            shape_copy(&layers->stock_footprint, &f->stock);
+        }
         if (!x->is_circle) {
             double c[2];
             shape_centroid(&f->region, c);
             f->cx = c[0]; f->cy = c[1];
         }
-        f->outer = reaches_outside(&f->region, &layers->items[top_layer[w]].stock, tol);
+        f->outer = reaches_outside(&f->region, solid ? &layers->stock_footprint : &layers->items[top_layer[w]].stock, tol);
         double tool = cfg->tool_diameter;
         if (x->is_slope) {
             /* kind set above */
@@ -282,7 +358,7 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
         }
         if (!ok) break;
         double reach = f->through ? f->z_bottom - cfg->through_extra : f->z_bottom;
-        double depth = layers->stock_top - reach;
+        double depth = (solid ? f->z_top : layers->stock_top) - reach;
         if (depth > cfg->flute_length)
             ok = fail(err, "%s at (%.3f, %.3f) needs %.4g mm of cutting depth, more than the %.4g-mm flute length",
                       feature_kind_name(f->kind), f->cx, f->cy, depth, cfg->flute_length);

@@ -9,7 +9,8 @@
 typedef struct {
     double z_top, z_bottom;
     Shape stock, target;          /* sections at the layer's mid height */
-    Shape removal;                /* stock - target, opened by tolerance / 2 (thinner than tolerance is noise) */
+    Shape cut;                    /* stock - target, opened by tolerance / 2 (thinner than tolerance is noise) */
+    Shape removal;                /* where the tool has to clear this layer: `cut`, or more for a 3D stock (see Layers) */
     Shape keepout;                /* union of the target sections of this layer and all layers above */
 } Layer;
 /* One triangle of a sloped face, counter-clockwise seen from above. Its plane is
@@ -43,15 +44,27 @@ typedef struct {
     double stock_top, stock_bottom;
     IgnoredPiece *ignored; int ignored_count;   /* empty when layers_build got no issue list */
     SlopeSurface *surfaces; int surface_count;       /* the target's sloped faces */
+    /* A stock with sloped faces: a 3D body, such as a moulded part to be trimmed. Its sections change
+       with Z, so material to cut is not found at every height of a cut. Each layer's `removal` is
+       then every place with material to cut in this layer or in one below (the tool has to come down
+       through it), plus `through` at every layer. */
+    bool stock_is_3d;
+    Shape through;                /* 3D stock: the cuts' footprint where the target has nothing at any height */
+    double *ledges; int ledge_count;   /* 3D stock: the Z of the target's horizontal faces inside the stock, descending */
+    Shape stock_footprint;        /* 3D stock: union of the stock sections */
 } Layers;
 
-/* Checks the bodies, cuts them at every distinct vertex Z and derives the removal regions. The
-   stock must be 2.5D: every face horizontal or vertical. The target may also have sloped faces that
-   look up; they become out->surfaces, and the vertices lying on them add no Z level. A target face
-   within about 0.6 degrees of vertical is a wall, and counts as target over its whole footprint.
+/* Checks the bodies, cuts them at every distinct vertex Z and derives the removal regions.
+   The stock may be 2.5D (every face horizontal or vertical) or a 3D body with sloped faces. The
+   sloped faces the target shares with the stock are left alone, whichever way they look. The
+   target's other sloped faces must look up; they become out->surfaces, and the vertices lying on
+   them add no Z level. A target face within about 0.6 degrees of vertical is a wall, and counts as
+   target over its whole footprint.
+   With a 2.5D stock neither body may have an undercut (a layer wider than the one below it). A 3D
+   stock may have any; the error is then material to cut that lies under the target.
    Each role may hold several bodies: each body is sectioned on its own and the sections of a role
    are united. Where another target body stands on a sloped face, the face is not part of the surface.
-   Errors: a sloped stock face, a sloped target face that looks down, a section that is
+   Errors: a sloped target face of its own that looks down, a section that is
    not closed, target material above, below or
    outside the stock (Z compared within tolerance), a target that does not reach the stock bottom, an
    undercut (a layer wider than the one below it) in either role. Differences thinner than

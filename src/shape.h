@@ -63,6 +63,9 @@ void shape_from_swept_segments(const SegList *segs, double r, Shape *out);
 void shape_open(const Shape *a, double r, Shape *out);                 /* offset(-r) then offset(+r): drops slivers thinner than 2r */
 void shape_split(const Shape *a, ShapeList *out);                      /* one Shape per outer ring, with its holes */
 void shape_fill_holes(const Shape *a, Shape *out);                     /* outer rings only */
+/* The same region with the vertices dropped that lie within eps of the line through their
+   neighbours: the outline moves by at most eps. */
+void shape_simplify(const Shape *a, double eps, Shape *out);
 /* The boundary rings of `paths`, kept where they lie inside `clip`. A ring entirely inside comes back
    closed; otherwise open pieces, with pieces that meet at the ring's seam joined into one. Pieces
    follow their ring's direction. */

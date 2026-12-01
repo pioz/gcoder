@@ -56,6 +56,30 @@ static bool check_target_map(const Job *job, Error *err)
     return true;
 }
 
+#define MAX_IGNORED_WARNINGS 10   /* more "ignored_difference" warnings than this collapse into one */
+
+/* Two meshes of the same curved face seldom share a tessellation, and a 3D stock has many such faces:
+   hundreds of films thinner than the tolerance. Past MAX_IGNORED_WARNINGS they become one warning,
+   placed at the first. */
+static void collapse_ignored(IssueList *issues)
+{
+    int count = 0, first = -1;
+    for (int i = 0; i < issues->count; i++)
+        if (strcmp(issues->items[i].code, "ignored_difference") == 0) {
+            if (first < 0) first = i;
+            count++;
+        }
+    if (count <= MAX_IGNORED_WARNINGS) return;
+    Issue keep = issues->items[first];
+    int w = 0;
+    for (int i = 0; i < issues->count; i++)
+        if (strcmp(issues->items[i].code, "ignored_difference") != 0) issues->items[w++] = issues->items[i];
+    issues->count = w;
+    double at[2] = { keep.x, keep.y };
+    issue_add(issues, SEV_WARNING, "ignored_difference", keep.has_location ? at : NULL,
+              "%d differences thinner than the tolerance ignored (the first near (%.3f, %.3f))", count, keep.x, keep.y);
+}
+
 bool job_run(const char *config_path, Job *job, Error *err)
 {
     memset(job, 0, sizeof *job);
@@ -77,7 +101,10 @@ bool job_run(const char *config_path, Job *job, Error *err)
     if (!toolpath_build(&job->layers, &job->features, &job->models.fixtures,
                         cfg, &job->toolpath, &job->issues, err))
         goto failed;
-    toolpath_drop_cut_differences(&job->layers, &job->toolpath, cfg, &job->issues);
+    /* With a 3D stock the films between two tessellations of a face are too many to check against
+       the moves one by one; they are only counted. */
+    if (!job->layers.stock_is_3d) toolpath_drop_cut_differences(&job->layers, &job->toolpath, cfg, &job->issues);
+    collapse_ignored(&job->issues);
     gcode_write(&job->toolpath, &job->features, cfg, &job->gcode);
     if (!gcode_parse(job->gcode.data, cfg->rapid_rate, &job->segments, err)) goto failed;
 
