@@ -691,9 +691,9 @@ void layers_free(Layers *l)
     free(l->ignored);
     for (int i = 0; i < l->surface_count; i++) surface_free(&l->surfaces[i]);
     free(l->surfaces);
-    shape_free(&l->through);
-    shape_free(&l->stock_footprint);
-    free(l->ledges);
+    shape_free(&l->stock3d.through);
+    shape_free(&l->stock3d.footprint);
+    free(l->stock3d.ledges);
     free(l->items);
     memset(l, 0, sizeof *l);
 }
@@ -721,13 +721,13 @@ static bool removal_of_3d_stock(Layers *l, double r, Error *err)
     Shape all = { 0 }, raw;
     for (int i = 0; i < l->count; i++) shape_union_into(&all, &l->items[i].cut);
     /* every stock section is its layer's target and cut, but for films thinner than the tolerance */
-    shape_union(&all, &l->items[l->count - 1].keepout, &l->stock_footprint);
+    shape_union(&all, &l->items[l->count - 1].keepout, &l->stock3d.footprint);
     shape_difference(&all, &l->items[l->count - 1].keepout, &raw);
-    shape_open(&raw, r, &l->through);
+    shape_open(&raw, r, &l->stock3d.through);
     shape_free(&raw);
     shape_free(&all);
-    simplify_in_place(&l->through);
-    simplify_in_place(&l->stock_footprint);
+    simplify_in_place(&l->stock3d.through);
+    simplify_in_place(&l->stock3d.footprint);
 
     /* the keepouts are final here (each was built on the one above it): simplified once, they make
        the test below, and everything after, far cheaper */
@@ -737,7 +737,7 @@ static bool removal_of_3d_stock(Layers *l, double r, Error *err)
     for (int i = l->count - 1; ok && i >= 0; i--) {
         Layer *L = &l->items[i];
         shape_union_into(&below, &L->cut);
-        shape_union(&below, &l->through, &L->removal);
+        shape_union(&below, &l->stock3d.through, &L->removal);
         double x = 0, y = 0;
         Shape under, solid;
         shape_intersection(&below, &L->keepout, &under);
@@ -806,12 +806,12 @@ static bool make_layers(const MeshList *stock, const MeshList *target, const Fac
         DoubleList z = { 0 };
         for (int i = 0; i < faces->flat_z.count; i++) LIST_PUSH(&z, faces->flat_z.items[i]);
         qsort(z.items, (size_t)z.count, sizeof *z.items, cmp_double);
-        out->ledges = malloc((size_t)z.count * sizeof *out->ledges);
-        if (!out->ledges) abort();
+        out->stock3d.ledges = malloc((size_t)z.count * sizeof *out->stock3d.ledges);
+        if (!out->stock3d.ledges) abort();
         for (int i = z.count - 1; i >= 0; i--) {
             if (z.items[i] >= levels.items[n] - tol || z.items[i] <= levels.items[0] + tol) continue;
-            if (out->ledge_count && out->ledges[out->ledge_count - 1] - z.items[i] <= tol) continue;
-            out->ledges[out->ledge_count++] = z.items[i];
+            if (out->stock3d.ledge_count && out->stock3d.ledges[out->stock3d.ledge_count - 1] - z.items[i] <= tol) continue;
+            out->stock3d.ledges[out->stock3d.ledge_count++] = z.items[i];
         }
         free(z.items);
     }

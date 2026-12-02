@@ -540,7 +540,7 @@ static void cut_pocket(Emit *e, const Layers *layers, const FeatureList *ordered
     Shape grown, c0, near, own, other, reachable;
     shape_offset(&f->region, r, &near);
     shape_offset(&f->region, cfg->tolerance, &own);
-    shape_difference(&f->stock, &own, &other);
+    shape_difference(&f->material, &own, &other);
     shape_difference(&near, &other, &reachable);
     shape_offset(&f->keepout, r, &grown);
     shape_difference(&reachable, &grown, &c0);
@@ -1129,8 +1129,8 @@ static void through_levels(Through *t)
     const Layers *layers = t->layers;
     double tol = t->cfg->tolerance, bottom = cut_bottom(t->f, t->cfg);
     pass_levels(t->f->z_top, bottom, t->cfg->depth_per_pass, &t->levels);
-    for (int k = 0; k < layers->ledge_count; k++) {
-        double z = layers->ledges[k];
+    for (int k = 0; k < layers->stock3d.ledge_count; k++) {
+        double z = layers->stock3d.ledges[k];
         if (z >= t->f->z_top - Z_EPS || z <= bottom + Z_EPS) continue;
         int above = layer_above(layers, z + tol), below = layer_above(layers, z - tol);
         if (below < 0 || (above >= 0 && t->wall_area[below] - t->wall_area[above] < 0.02)) continue;

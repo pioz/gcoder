@@ -41,6 +41,12 @@ typedef struct {
     int group;                    /* 0 .. Layers.ignored_groups - 1, in the order the groups were found */
     double x, y, area;            /* centroid and area of the piece */
 } IgnoredPiece;
+/* What only a 3D stock has (Layers.stock_is_3d); empty otherwise. */
+typedef struct {
+    Shape through;                /* the cuts' footprint where the target has nothing at any height */
+    Shape footprint;              /* union of the stock sections */
+    double *ledges; int ledge_count;   /* the Z of the target's horizontal faces inside the stock, descending */
+} Stock3D;
 typedef struct {
     Layer *items; int count;      /* top to bottom */
     double stock_top, stock_bottom;
@@ -49,11 +55,9 @@ typedef struct {
     /* A stock with sloped faces: a 3D body, such as a moulded part to be trimmed. Its sections change
        with Z, so material to cut is not found at every height of a cut. Each layer's `removal` is
        then every place with material to cut in this layer or in one below (the tool has to come down
-       through it), plus `through` at every layer. */
+       through it), plus stock3d.through at every layer. */
     bool stock_is_3d;
-    Shape through;                /* 3D stock: the cuts' footprint where the target has nothing at any height */
-    double *ledges; int ledge_count;   /* 3D stock: the Z of the target's horizontal faces inside the stock, descending */
-    Shape stock_footprint;        /* 3D stock: union of the stock sections */
+    Stock3D stock3d;
 } Layers;
 
 /* Checks the bodies, cuts them at every distinct vertex Z and derives the removal regions.

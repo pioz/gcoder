@@ -125,8 +125,8 @@ TEST(trimmed_3d_stock_is_one_through_cut)
     CHECK(l.surface_count == 0);
     CHECK(l.count == 2);
     if (ok && l.count == 2) {
-        CHECK_NEAR(shape_area(&l.through), 10 * 20, 0.01);
-        CHECK_NEAR(shape_area(&l.stock_footprint), 40 * 20, 0.01);
+        CHECK_NEAR(shape_area(&l.stock3d.through), 10 * 20, 0.01);
+        CHECK_NEAR(shape_area(&l.stock3d.footprint), 40 * 20, 0.01);
         /* above the groove's bottom there is no material in the groove, but the cut is the same */
         CHECK_NEAR(shape_area(&l.items[0].cut), 10 * 20 - 10 * 4, 0.01);    /* all but the groove at its narrowest */
         CHECK_NEAR(shape_area(&l.items[0].removal), 10 * 20, 0.01);
@@ -165,7 +165,7 @@ TEST(flat_stock_is_not_3d)
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK(!l.stock_is_3d);
-    CHECK(shape_is_empty(&l.through));
+    CHECK(shape_is_empty(&l.stock3d.through));
     layers_free(&l); mesh_free(&stock); mesh_free(&target);
 }
 

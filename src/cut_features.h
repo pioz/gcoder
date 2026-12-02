@@ -9,9 +9,11 @@ typedef struct {
     FeatureKind kind;
     Shape region;                 /* material to remove (owned) */
     Shape keepout;                /* keepout of the feature's lowest layer (owned copy) */
-    Shape stock;                  /* stock section of the feature's lowest layer (owned copy) */
+    Shape material;               /* where the stock is, around the cut: the section of the feature's lowest layer, or
+                                     for a 3D stock its footprint less the round holes (owned). A pocket's tool
+                                     centre may stand outside it. */
     double z_top, z_bottom;       /* material extent, before through_extra */
-    bool through;                 /* z_bottom is the stock bottom */
+    bool through;                 /* the cut goes all the way: z_bottom is the stock bottom (3D stock: see features_find) */
     bool outer;                   /* region reaches the outside of the stock */
     double cx, cy;                /* circle centre for drill/bore, region centroid otherwise */
     double diameter;              /* drill/bore only, else 0 */
@@ -19,15 +21,15 @@ typedef struct {
 } Feature;
 typedef struct { Feature *items; int count, cap; } FeatureList;
 
-/* With a 3D stock (layers->stock_is_3d) a feature's Z range is that of the material to cut in its
-   region, and `through` means the target has nothing under it at any height: the cut ends
-   through_extra below the lowest material, wherever the stock's own bottom is.
-
-   Turns the layers' removal regions into features, and each sloped surface into a slope: its
+/* Turns the layers' removal regions into features, and each sloped surface into a slope: its
    region is the surface's footprint on the stock, z_top the top of the surface and z_bottom its
    lowest point, its keepout the target material that stands above that lowest point around it.
-   Slopes point into `layers`, which must outlive the list. Errors: a circular hole smaller than the
-   tool, a feature deeper than the flute length. On failure *out is empty. */
+   Slopes point into `layers`, which must outlive the list.
+   With a 3D stock (layers->stock_is_3d) a feature's Z range is that of the material to cut in its
+   region, and `through` means the target has nothing under it at any height: the cut ends
+   through_extra below the lowest material, wherever the stock's own bottom is.
+   Errors: a circular hole smaller than the tool; with a 2.5D stock, a feature deeper than the flute
+   length (a 3D stock: features_settle). On failure *out is empty. */
 bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Error *err);
 /* For a 3D stock, once the features are in cutting order: where each one's passes start, and the
    flute-length check. The cutter reaches beyond a feature's region, into material that may stand
@@ -38,9 +40,6 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
    down to the bottom of the cut. Does nothing for a 2.5D stock, where features_find has checked
    the flute against the stock top. */
 bool features_settle(const Layers *layers, FeatureList *ordered, const Config *cfg, Error *err);
-/* True when cutting the feature leaves nothing of the layer's material inside its region: a pocket,
-   a drill or a hole that one helix clears, down to its bottom. A contour only cuts a kerf. */
-bool feature_clears_layer(const Feature *f, const Layer *L, const Config *cfg);
 /* True when cutting the feature leaves nothing of the layer's material inside its region: a pocket,
    a drill or a hole that one helix clears, down to its bottom. A contour only cuts a kerf. */
 bool feature_clears_layer(const Feature *f, const Layer *L, const Config *cfg);

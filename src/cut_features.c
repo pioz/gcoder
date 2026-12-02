@@ -12,7 +12,7 @@ typedef struct {
     bool is_circle;
     bool is_slope;                /* made from a sloped surface, not from the layers' removal */
     bool is_through;              /* 3D stock: a piece of the layers' `through` */
-    int last_layer;
+    int first_layer, last_layer;  /* the layers where it starts and where it was last extended */
     bool matched;                 /* extended by a region of the layer being processed */
 } Work;
 typedef struct { Work *items; int count, cap; } WorkList;
@@ -37,13 +37,16 @@ const char *feature_kind_name(FeatureKind k)
     return "?";
 }
 
+static void feature_free(Feature *f)
+{
+    shape_free(&f->region);
+    shape_free(&f->keepout);
+    shape_free(&f->material);
+}
+
 void features_free(FeatureList *f)
 {
-    for (int i = 0; i < f->count; i++) {
-        shape_free(&f->items[i].region);
-        shape_free(&f->items[i].keepout);
-        shape_free(&f->items[i].stock);
-    }
+    for (int i = 0; i < f->count; i++) feature_free(&f->items[i]);
     free(f->items);
     memset(f, 0, sizeof *f);
 }
@@ -340,97 +343,84 @@ bool features_settle(const Layers *layers, FeatureList *ordered, const Config *c
     return true;
 }
 
-bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Error *err)
-{
-    memset(out, 0, sizeof *out);
-    double tol = cfg->tolerance;
-    WorkList work = { 0 };
-    int *top_layer = NULL;        /* parallel to work: layer where each feature starts */
-    int top_cap = 0;
-    bool solid = layers->stock_is_3d;
-    Shape holes = { 0 };          /* 3D stock: the round holes among the through cuts */
+/* ---- features_find, step by step ---- */
 
-    /* 3D stock: one feature per piece of the cuts that go all the way, over the heights that hold
-       material to cut there. Its walls are the target at any height. */
-    if (solid && layers->count) {
-        ShapeList pieces;
-        shape_split(&layers->through, &pieces);
-        for (int k = 0; k < pieces.count; k++) {
+/* 3D stock: one feature per piece of the cuts that go all the way, over the heights that hold
+   material to cut there. Its walls are the target at any height. The round ones are added to
+   `holes`. */
+static void through_features(const Layers *layers, double tol, WorkList *work, Shape *holes)
+{
+    const Layer *lowest = &layers->items[layers->count - 1];
+    ShapeList pieces;
+    shape_split(&layers->stock3d.through, &pieces);
+    for (int k = 0; k < pieces.count; k++) {
+        Work nw;
+        memset(&nw, 0, sizeof nw);
+        if (!cut_extent(layers, &pieces.items[k], &nw.f.z_top, &nw.f.z_bottom)) continue;
+        shape_copy(&pieces.items[k], &nw.f.region);
+        shape_copy(&lowest->keepout, &nw.f.keepout);
+        shape_copy(&layers->stock3d.footprint, &nw.f.material);
+        nw.is_through = true;
+        nw.first_layer = 0;
+        nw.last_layer = -2;                   /* never extended by a layer's candidate */
+        double cx, cy, radius;
+        if (is_round_hole(&nw.f.region, &lowest->keepout, tol, &cx, &cy, &radius)) {
+            nw.is_circle = true;
+            nw.f.cx = cx; nw.f.cy = cy; nw.f.diameter = 2 * radius;
+            shape_union_into(holes, &nw.f.region);
+        }
+        LIST_PUSH(work, nw);
+    }
+    shapelist_free(&pieces);
+}
+
+/* The regions to clear in layer i: each one extends the feature that ended with the same region in
+   the layer above, or starts a feature. */
+static void layer_features(const Layers *layers, int i, double tol, WorkList *work)
+{
+    const Layer *L = &layers->items[i];
+    CandidateList cands = { 0 };
+    layer_candidates(L, layers->stock_is_3d ? &layers->stock3d.through : NULL, tol, &cands);
+    for (int c = 0; c < work->count; c++) work->items[c].matched = false;
+    for (int k = 0; k < cands.count; k++) {
+        Candidate *cd = &cands.items[k];
+        Work *hit = NULL;
+        for (int w = 0; w < work->count && !hit; w++) {
+            Work *x = &work->items[w];
+            if (x->matched || x->last_layer != i - 1 || x->is_circle != cd->is_circle) continue;
+            if (same_region(&x->f.region, &cd->region, tol)) hit = x;
+        }
+        if (hit) {
+            feature_free(&hit->f);
+            hit->f.region = cd->region;
+            shape_copy(&L->keepout, &hit->f.keepout);
+            shape_copy(&L->stock, &hit->f.material);
+            hit->f.z_bottom = L->z_bottom;
+            hit->last_layer = i;
+            hit->matched = true;
+        } else {
             Work nw;
             memset(&nw, 0, sizeof nw);
-            if (!cut_extent(layers, &pieces.items[k], &nw.f.z_top, &nw.f.z_bottom)) continue;
-            shape_copy(&pieces.items[k], &nw.f.region);
-            shape_copy(&layers->items[layers->count - 1].keepout, &nw.f.keepout);
-            shape_copy(&layers->stock_footprint, &nw.f.stock);
-            nw.is_through = true;
-            nw.last_layer = -2;                   /* never extended by a layer's candidate */
-            double cx, cy, radius;
-            if (is_round_hole(&nw.f.region, &layers->items[layers->count - 1].keepout, tol, &cx, &cy, &radius)) {
-                nw.is_circle = true;
-                nw.f.cx = cx; nw.f.cy = cy; nw.f.diameter = 2 * radius;
-                shape_union_into(&holes, &nw.f.region);
-            }
-            if (work.count == top_cap) {
-                top_cap = top_cap ? top_cap * 2 : 8;
-                top_layer = realloc(top_layer, (size_t)top_cap * sizeof *top_layer);
-                if (!top_layer) abort();
-            }
-            top_layer[work.count] = 0;
-            LIST_PUSH(&work, nw);
+            nw.f.region = cd->region;
+            shape_copy(&L->keepout, &nw.f.keepout);
+            shape_copy(&L->stock, &nw.f.material);
+            nw.f.z_top = L->z_top;
+            nw.f.z_bottom = L->z_bottom;
+            nw.is_circle = cd->is_circle;
+            nw.first_layer = nw.last_layer = i;
+            nw.matched = true;
+            if (cd->is_circle) { nw.f.cx = cd->circle.cx; nw.f.cy = cd->circle.cy; nw.f.diameter = 2 * cd->circle.r; }
+            LIST_PUSH(work, nw);
         }
-        shapelist_free(&pieces);
+        memset(&cd->region, 0, sizeof cd->region);   /* ownership moved */
     }
+    candidates_free(&cands);
+}
 
-    for (int i = 0; i < layers->count; i++) {
-        const Layer *L = &layers->items[i];
-        CandidateList cands = { 0 };
-        layer_candidates(L, solid ? &layers->through : NULL, tol, &cands);
-        for (int c = 0; c < work.count; c++) work.items[c].matched = false;
-        for (int k = 0; k < cands.count; k++) {
-            Candidate *cd = &cands.items[k];
-            Work *hit = NULL;
-            for (int w = 0; w < work.count && !hit; w++) {
-                Work *x = &work.items[w];
-                if (x->matched || x->last_layer != i - 1 || x->is_circle != cd->is_circle) continue;
-                if (same_region(&x->f.region, &cd->region, tol)) hit = x;
-            }
-            if (hit) {
-                shape_free(&hit->f.region);
-                shape_free(&hit->f.keepout);
-                shape_free(&hit->f.stock);
-                hit->f.region = cd->region;
-                shape_copy(&L->keepout, &hit->f.keepout);
-                shape_copy(&L->stock, &hit->f.stock);
-                hit->f.z_bottom = L->z_bottom;
-                hit->last_layer = i;
-                hit->matched = true;
-            } else {
-                Work nw;
-                memset(&nw, 0, sizeof nw);
-                nw.f.region = cd->region;
-                shape_copy(&L->keepout, &nw.f.keepout);
-                shape_copy(&L->stock, &nw.f.stock);
-                nw.f.z_top = L->z_top;
-                nw.f.z_bottom = L->z_bottom;
-                nw.is_circle = cd->is_circle;
-                nw.last_layer = i;
-                nw.matched = true;
-                if (cd->is_circle) { nw.f.cx = cd->circle.cx; nw.f.cy = cd->circle.cy; nw.f.diameter = 2 * cd->circle.r; }
-                if (work.count == top_cap) {
-                    top_cap = top_cap ? top_cap * 2 : 8;
-                    top_layer = realloc(top_layer, (size_t)top_cap * sizeof *top_layer);
-                    if (!top_layer) abort();
-                }
-                top_layer[work.count] = i;
-                LIST_PUSH(&work, nw);
-            }
-            memset(&cd->region, 0, sizeof cd->region);   /* ownership moved */
-        }
-        candidates_free(&cands);
-    }
-
-    /* One slope per sloped surface. The walls around it are the target material of every layer that
-       reaches above its lowest point, its own region excepted. */
+/* One slope per sloped surface. The walls around it are the target material of every layer that
+   reaches above its lowest point, its own region excepted. */
+static void slope_features(const Layers *layers, double tol, WorkList *work)
+{
     for (int k = 0; k < layers->surface_count; k++) {
         const SlopeSurface *sf = &layers->surfaces[k];
         int low = -1;
@@ -447,76 +437,82 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
         shape_difference(&L->keepout, &sf->region, &around);
         shape_open(&around, tol / 2, &nw.f.keepout);
         shape_free(&around);
-        shape_copy(&L->stock, &nw.f.stock);
+        shape_copy(&L->stock, &nw.f.material);
         nw.f.kind = FEAT_SLOPE;
         nw.f.surface = sf;
         nw.f.z_top = fmin(sf->z_max, layers->stock_top);
         nw.f.z_bottom = fmax(sf->z_min, layers->stock_bottom);
         nw.is_slope = true;
-        if (work.count == top_cap) {
-            top_cap = top_cap ? top_cap * 2 : 8;
-            top_layer = realloc(top_layer, (size_t)top_cap * sizeof *top_layer);
-            if (!top_layer) abort();
-        }
-        top_layer[work.count] = low;
-        LIST_PUSH(&work, nw);
+        nw.first_layer = low;
+        LIST_PUSH(work, nw);
     }
+}
+
+/* What the grown feature is: through or not, its centre, whether it reaches the outside, its kind.
+   Errors: a round hole smaller than the tool; with a 2.5D stock, a cut deeper than the flutes. */
+static bool classify(const Layers *layers, const Config *cfg, Work *x, const Shape *holes, Error *err)
+{
+    double tol = cfg->tolerance, tool = cfg->tool_diameter;
+    bool solid = layers->stock_is_3d;
+    Feature *f = &x->f;
+    f->through = solid ? x->is_through : !x->is_slope && fabs(f->z_bottom - layers->stock_bottom) <= tol;
+    if (solid && !x->is_through && !x->is_slope) {
+        /* cleared from the top of the stock down; the material starts where it starts */
+        double top, bottom;
+        if (cut_extent(layers, &f->region, &top, &bottom) && top < f->z_top) f->z_top = top;
+        /* The round holes are bored before any pocket: to a pocket they are empty space, and the
+           tool centre may stand in them, as in a hole the stock already has. */
+        shape_free(&f->material);
+        shape_difference(&layers->stock3d.footprint, holes, &f->material);
+    }
+    if (!x->is_circle) {
+        double c[2];
+        shape_centroid(&f->region, c);
+        f->cx = c[0]; f->cy = c[1];
+    }
+    f->outer = reaches_outside(&f->region, solid ? &layers->stock3d.footprint : &layers->items[x->first_layer].stock, tol);
+    if (x->is_slope) {
+        /* kind set when it was made */
+    } else if (x->is_circle) {
+        double d = f->diameter;
+        /* Pecking cuts a hole of the tool's diameter: only a drill when that is within the
+           finishing precision of the modelled wall (2 x radial precision on the diameter). */
+        if (fabs(d - tool) <= 2 * FINISH_PRECISION) f->kind = FEAT_DRILL;
+        else if (d < tool - 2 * FINISH_PRECISION)
+            return fail(err, "hole at (%.3f, %.3f) has diameter %.4g, smaller than the %.4g-mm tool", f->cx, f->cy, d, tool);
+        /* One helix clears a blind hole up to twice the tool wide; the fitted diameter of a hole
+           modelled at exactly that size may come out a hair above it. */
+        else if (f->through || d <= 2 * tool + 2 * FINISH_PRECISION) f->kind = FEAT_BORE;
+        else f->kind = FEAT_POCKET;
+    } else {
+        f->kind = f->through ? FEAT_CONTOUR : FEAT_POCKET;
+    }
+    double reach = f->through ? f->z_bottom - cfg->through_extra : f->z_bottom;
+    double depth = layers->stock_top - reach;
+    if (!solid && depth > cfg->flute_length)      /* a 3D stock: features_settle, once the order is known */
+        return fail(err, "%s at (%.3f, %.3f) needs %.4g mm of cutting depth, more than the %.4g-mm flute length",
+                    feature_kind_name(f->kind), f->cx, f->cy, depth, cfg->flute_length);
+    return true;
+}
+
+bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Error *err)
+{
+    memset(out, 0, sizeof *out);
+    double tol = cfg->tolerance;
+    WorkList work = { 0 };
+    Shape holes = { 0 };          /* 3D stock: the round holes among the through cuts */
+
+    if (layers->stock_is_3d && layers->count) through_features(layers, tol, &work, &holes);
+    for (int i = 0; i < layers->count; i++) layer_features(layers, i, tol, &work);
+    slope_features(layers, tol, &work);
 
     bool ok = true;
-    for (int w = 0; w < work.count && ok; w++) {
-        Work *x = &work.items[w];
-        Feature *f = &x->f;
-        f->through = solid ? x->is_through : !x->is_slope && fabs(f->z_bottom - layers->stock_bottom) <= tol;
-        if (solid && !x->is_through && !x->is_slope) {
-            /* cleared from the top of the stock down; the material starts where it starts */
-            double top, bottom;
-            if (cut_extent(layers, &f->region, &top, &bottom) && top < f->z_top) f->z_top = top;
-            /* The round holes are bored before any pocket: to a pocket they are empty space, and the
-               tool centre may stand in them, as in a hole the stock already has. */
-            shape_free(&f->stock);
-            shape_difference(&layers->stock_footprint, &holes, &f->stock);
-        }
-        if (!x->is_circle) {
-            double c[2];
-            shape_centroid(&f->region, c);
-            f->cx = c[0]; f->cy = c[1];
-        }
-        f->outer = reaches_outside(&f->region, solid ? &layers->stock_footprint : &layers->items[top_layer[w]].stock, tol);
-        double tool = cfg->tool_diameter;
-        if (x->is_slope) {
-            /* kind set above */
-        } else if (x->is_circle) {
-            double d = f->diameter;
-            /* Pecking cuts a hole of the tool's diameter: only a drill when that is within the
-               finishing precision of the modelled wall (2 x radial precision on the diameter). */
-            if (fabs(d - tool) <= 2 * FINISH_PRECISION) f->kind = FEAT_DRILL;
-            else if (d < tool - 2 * FINISH_PRECISION)
-                ok = fail(err, "hole at (%.3f, %.3f) has diameter %.4g, smaller than the %.4g-mm tool", f->cx, f->cy, d, tool);
-            /* One helix clears a blind hole up to twice the tool wide; the fitted diameter of a hole
-               modelled at exactly that size may come out a hair above it. */
-            else if (f->through || d <= 2 * tool + 2 * FINISH_PRECISION) f->kind = FEAT_BORE;
-            else f->kind = FEAT_POCKET;
-        } else {
-            f->kind = f->through ? FEAT_CONTOUR : FEAT_POCKET;
-        }
-        if (!ok) break;
-        double reach = f->through ? f->z_bottom - cfg->through_extra : f->z_bottom;
-        double depth = layers->stock_top - reach;
-        if (!solid && depth > cfg->flute_length)      /* a 3D stock: features_settle, once the order is known */
-            ok = fail(err, "%s at (%.3f, %.3f) needs %.4g mm of cutting depth, more than the %.4g-mm flute length",
-                      feature_kind_name(f->kind), f->cx, f->cy, depth, cfg->flute_length);
-    }
-    if (ok) {
-        for (int w = 0; w < work.count; w++) LIST_PUSH(out, work.items[w].f);
-    } else {
-        for (int w = 0; w < work.count; w++) {
-            shape_free(&work.items[w].f.region);
-            shape_free(&work.items[w].f.keepout);
-            shape_free(&work.items[w].f.stock);
-        }
+    for (int w = 0; w < work.count && ok; w++) ok = classify(layers, cfg, &work.items[w], &holes, err);
+    for (int w = 0; w < work.count; w++) {
+        if (ok) LIST_PUSH(out, work.items[w].f);
+        else feature_free(&work.items[w].f);
     }
     free(work.items);
-    free(top_layer);
     shape_free(&holes);
     return ok;
 }
