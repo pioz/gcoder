@@ -184,12 +184,6 @@ void shape_translate(Mesh *m, double dx, double dy, double dz)
     }
 }
 
-static int cmp_double(const void *a, const void *b)
-{
-    double x = *(const double *)a, y = *(const double *)b;
-    return (x > y) - (x < y);
-}
-
 static int add_vertex(Mesh *m, double x, double y, double z)
 {
     m->v = realloc(m->v, (size_t)(m->nv + 1) * sizeof *m->v);
@@ -270,4 +264,28 @@ bool layers_build_one(const Mesh *stock, const Mesh *target, const Config *cfg, 
 {
     MeshList s = { (Mesh *)stock, 1, 1 }, t = { (Mesh *)target, 1, 1 };
     return layers_build(&s, &t, cfg, out, NULL, err);
+}
+
+static void reverse_loop(Loop *l)
+{
+    for (int a = 0, b = l->n - 1; a < b; a++, b--)
+        for (int k = 0; k < 2; k++) { double t = l->xy[2 * a + k]; l->xy[2 * a + k] = l->xy[2 * b + k]; l->xy[2 * b + k] = t; }
+}
+
+Mesh plate(void) { return shape_plate(60, 30, 3, NULL, 0, 0); }
+
+void add_rect_hole(Mesh *m, double x0, double y0, double x1, double y1, double z0, double z1)
+{
+    Loop l = loop_rect(x0, y0, x1, y1);
+    reverse_loop(&l);
+    shape_add_walls(m, l, z0, z1);
+    loop_free(&l);
+}
+
+void add_circle_hole(Mesh *m, double x, double y, double d, double z0, double z1)
+{
+    Loop l = loop_circle(x, y, d, 64);
+    reverse_loop(&l);
+    shape_add_walls(m, l, z0, z1);
+    loop_free(&l);
 }

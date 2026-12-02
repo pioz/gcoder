@@ -30,7 +30,6 @@ bool config_load(const char *path, Config *out, Error *err);
 /* The output used when the config names none: the config path with its extension replaced by ".nc". */
 void config_default_output(const char *config_path, char *out, size_t size);
 /* Same path, or the same existing file by another path. */
-bool config_same_file(const char *a, const char *b);
 static inline double tool_radius(const Config *c) { return c->tool_diameter / 2; }
 
 /* Radial precision of every finishing path (mm): never loosened. */

@@ -3,15 +3,12 @@
 #include <math.h>
 #include <string.h>
 
-#define PI 3.14159265358979323846
 #define Z_EPS 1e-6               /* two Z levels closer than this are the same level */
 #define AREA_EPS 1e-6            /* mm^2: smaller overlaps are touching edges, not overlaps */
 #define APPROACH_HEIGHT 1.0      /* rapid descents stop this far above the stock top */
 #define REENTRY_HEIGHT 0.3       /* and this far above a depth the same feature has already cut (3D stock) */
 #define THIN_FIN 0.1             /* mm: a strip of material no wider than this is nothing to a cutter, however tall */
 #define MATERIAL_EPS 0.01        /* mm: outline error accepted where a shape only says "material is here" */
-
-typedef struct { double *items; int count, cap; } DoubleList;
 
 /* ---- ordering ---- */
 
@@ -267,12 +264,6 @@ static void cut_loop(Emit *e, const Loop *l, int edge, const double q[2], int fe
 /* ---- segment tests ---- */
 
 static double cross2(double ax, double ay, double bx, double by) { return ax * by - ay * bx; }
-
-static int cmp_double(const void *a, const void *b)
-{
-    double x = *(const double *)a, y = *(const double *)b;
-    return (x > y) - (x < y);
-}
 
 /* True when the segment a-b stays inside the shape (its boundary included). The parameters where
    the segment meets any ring edge (crossings, vertices on it, collinear overlaps) split it into
@@ -584,12 +575,10 @@ static void cut_pocket(Emit *e, const Layers *layers, const FeatureList *ordered
             for (int i = 0; i < layers->count; i++) {
                 const Layer *L = &layers->items[i];
                 if (L->z_top <= z + Z_EPS || L->z_bottom >= z_prev - Z_EPS || shape_is_empty(&L->cut)) continue;
-                Shape part, u;
+                Shape part;
                 material_left(L, &within, ordered, idx, cfg, &part);
-                shape_union(&material, &part, &u);
+                shape_union_into(&material, &part);
                 shape_free(&part);
-                shape_free(&material);
-                material = u;
             }
             shape_offset(&material, r + cfg->tolerance, &grown);
             shape_free(&material);
@@ -1169,10 +1158,7 @@ static void cut_contour_3d(Emit *e, const Layers *layers, const FeatureList *ord
         for (int i = 0; i < n; i++) {
             const Layer *L = &layers->items[i];
             if (L->z_top <= z + Z_EPS || L->z_bottom >= z_prev - Z_EPS || shape_is_empty(&part[i])) continue;
-            Shape u;
-            shape_union(&material, &part[i], &u);
-            shape_free(&material);
-            material = u;
+            shape_union_into(&material, &part[i]);
         }
         if (!shape_is_empty(&material)) {
             Shape coarse;
@@ -1362,9 +1348,9 @@ static void deep_segments(const Toolpath *tp, double z, const double lo[2], cons
                 double a1 = atan2(mv->y - cy, mv->x - cx);
                 sweep = a1 - a0;
                 bool ccw = mv->kind == MOVE_ARC_CCW;
-                if (ccw && sweep <= 1e-12) sweep += 2 * M_PI;       /* same start and end: a full turn */
-                if (!ccw && sweep >= -1e-12) sweep -= 2 * M_PI;
-                double step = radius > ARC_CHORD ? 2 * acos(1 - ARC_CHORD / radius) : M_PI / 4;
+                if (ccw && sweep <= 1e-12) sweep += 2 * PI;       /* same start and end: a full turn */
+                if (!ccw && sweep >= -1e-12) sweep -= 2 * PI;
+                double step = radius > ARC_CHORD ? 2 * acos(1 - ARC_CHORD / radius) : PI / 4;
                 steps = (int)ceil(fabs(sweep) / step);
                 if (steps < 1) steps = 1;
             }

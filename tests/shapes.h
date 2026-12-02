@@ -22,6 +22,10 @@ Mesh shape_ramp_plate(double w, double d, double thickness, double x0, double x1
    edge to the back edge, y increasing. Closed except for the bottom, which the sections do not need. */
 Mesh shape_profile_plate(double w, const double (*profile)[2], int n);
 void shape_translate(Mesh *m, double dx, double dy, double dz);
+/* The 60 x 30 x 3 plate most tests cut, and holes for it: clockwise wall loops from z0 to z1. */
+Mesh plate(void);
+void add_rect_hole(Mesh *m, double x0, double y0, double x1, double y1, double z0, double z1);
+void add_circle_hole(Mesh *m, double x, double y, double d, double z0, double z1);   /* 64 segments */
 /* Adds horizontal caps at the bottom and the top of a wall mesh, filled from its sections just
    inside its Z range, so that its XY projection is its footprint (the ledges of a stepped body are
    not added). For bodies that must be closed solids: targets run through job_run, and fixtures.

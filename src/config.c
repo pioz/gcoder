@@ -330,16 +330,11 @@ static bool load_document(Ctx *c, const char *path, Config *cfg)
     return true;
 }
 
-bool config_same_file(const char *a, const char *b)
-{
-    return path_same_file(a, b);
-}
-
 /* The program is written over the output and the output is removed when a job fails: it must not be
    the config file or a model file. */
 static bool check_output(const Config *cfg, const char *config_abs, Error *err)
 {
-    if (config_same_file(cfg->output, config_abs))
+    if (path_same_file(cfg->output, config_abs))
         return fail(err, "config: 'output' (%s) is the config file itself", cfg->output);
     const char *models[3 + 16];
     int n = 0;
@@ -350,7 +345,7 @@ static bool check_output(const Config *cfg, const char *config_abs, Error *err)
         for (int i = 0; i < cfg->fixture_count; i++) models[n++] = cfg->fixtures[i];
     }
     for (int i = 0; i < n; i++)
-        if (config_same_file(cfg->output, models[i]))
+        if (path_same_file(cfg->output, models[i]))
             return fail(err, "config: 'output' (%s) is the model file %s", cfg->output, models[i]);
     return true;
 }

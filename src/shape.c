@@ -207,3 +207,11 @@ void shapelist_free(ShapeList *l)
     free(l->items);
     memset(l, 0, sizeof *l);
 }
+
+void shape_union_into(Shape *acc, const Shape *more)
+{
+    Shape u;
+    shape_union(acc, more, &u);
+    shape_free(acc);
+    *acc = u;
+}

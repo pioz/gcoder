@@ -87,3 +87,9 @@ bool glob_match(const char *pattern, const char *s)
     while (*pattern == '*') pattern++;
     return *pattern == '\0';
 }
+
+int cmp_double(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}

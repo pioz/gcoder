@@ -5,7 +5,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define PI 3.14159265358979323846
 #define CHORD_SAGITTA 0.01        /* mm, largest gap between a parsed arc and its chords */
 
 /* ---------------------------------------------------------------- writer */

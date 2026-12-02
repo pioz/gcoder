@@ -66,12 +66,6 @@ void heightmap_free(HeightMap *h)
 
 /* ---- rasterising shapes ---- */
 
-static int cmp_double(const void *a, const void *b)
-{
-    double x = *(const double *)a, y = *(const double *)b;
-    return (x > y) - (x < y);
-}
-
 /* Sets every cell whose centre lies inside the shape (even-odd over all rings) and is still at
    floor to z. Scanline fill: per row, the crossings of the ring edges with the row's centre line. */
 static void fill_shape(HeightMap *h, const Shape *s, float z)
