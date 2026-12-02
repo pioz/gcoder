@@ -9,9 +9,9 @@ typedef struct {
     FeatureKind kind;
     Shape region;                 /* material to remove (owned) */
     Shape keepout;                /* keepout of the feature's lowest layer (owned copy) */
-    Shape material;               /* where the stock is, around the cut: the section of the feature's lowest layer, or
-                                     for a 3D stock its footprint less the round holes (owned). A pocket's tool
-                                     centre may stand outside it. */
+    Shape material;               /* where the stock is, around the cut (owned). Only a pocket reads it: its tool
+                                     centre may stand outside it. The stock section of the pocket's lowest layer,
+                                     or for a 3D stock its footprint less the round holes. */
     double z_top, z_bottom;       /* material extent, before through_extra */
     bool through;                 /* the cut goes all the way: z_bottom is the stock bottom (3D stock: see features_find) */
     bool outer;                   /* region reaches the outside of the stock */

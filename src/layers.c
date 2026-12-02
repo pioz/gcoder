@@ -711,7 +711,7 @@ static void simplify_in_place(Shape *s)
 /* The removal of each layer for a 3D stock, from the layers' `cut` and `keepout`.
    A 3D stock has material to cut only at some heights of a cut, so `cut` changes from layer to
    layer although the cut itself does not. What the tool must clear in a layer is every place with
-   material to cut in this layer or below. And where the target has nothing at any height (`through`:
+   material to cut in this layer or below. And where the target has nothing at any height (stock3d.through:
    a trim, a hole), the cut goes all the way, so that place is cleared in every layer.
    Material to cut that lies under the target cannot be reached: an undercut.
    The sections of a 3D body at many heights, united, have outlines made of thousands of tiny edges:

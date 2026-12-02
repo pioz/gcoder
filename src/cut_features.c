@@ -11,8 +11,9 @@ typedef struct {
     Feature f;
     bool is_circle;
     bool is_slope;                /* made from a sloped surface, not from the layers' removal */
-    bool is_through;              /* 3D stock: a piece of the layers' `through` */
-    int first_layer, last_layer;  /* the layers where it starts and where it was last extended */
+    bool is_through;              /* 3D stock: a piece of the layers' stock3d.through */
+    int outer_layer;              /* 2.5D stock: the layer whose stock section tells whether it reaches the outside */
+    int last_layer;               /* the layer that last extended it */
     bool matched;                 /* extended by a region of the layer being processed */
 } Work;
 typedef struct { Work *items; int count, cap; } WorkList;
@@ -350,6 +351,7 @@ bool features_settle(const Layers *layers, FeatureList *ordered, const Config *c
    `holes`. */
 static void through_features(const Layers *layers, double tol, WorkList *work, Shape *holes)
 {
+    if (layers->count == 0) return;
     const Layer *lowest = &layers->items[layers->count - 1];
     ShapeList pieces;
     shape_split(&layers->stock3d.through, &pieces);
@@ -361,7 +363,6 @@ static void through_features(const Layers *layers, double tol, WorkList *work, S
         shape_copy(&lowest->keepout, &nw.f.keepout);
         shape_copy(&layers->stock3d.footprint, &nw.f.material);
         nw.is_through = true;
-        nw.first_layer = 0;
         nw.last_layer = -2;                   /* never extended by a layer's candidate */
         double cx, cy, radius;
         if (is_round_hole(&nw.f.region, &lowest->keepout, tol, &cx, &cy, &radius)) {
@@ -407,7 +408,7 @@ static void layer_features(const Layers *layers, int i, double tol, WorkList *wo
             nw.f.z_top = L->z_top;
             nw.f.z_bottom = L->z_bottom;
             nw.is_circle = cd->is_circle;
-            nw.first_layer = nw.last_layer = i;
+            nw.outer_layer = nw.last_layer = i;           /* where it starts */
             nw.matched = true;
             if (cd->is_circle) { nw.f.cx = cd->circle.cx; nw.f.cy = cd->circle.cy; nw.f.diameter = 2 * cd->circle.r; }
             LIST_PUSH(work, nw);
@@ -443,14 +444,15 @@ static void slope_features(const Layers *layers, double tol, WorkList *work)
         nw.f.z_top = fmin(sf->z_max, layers->stock_top);
         nw.f.z_bottom = fmax(sf->z_min, layers->stock_bottom);
         nw.is_slope = true;
-        nw.first_layer = low;
+        nw.outer_layer = low;
         LIST_PUSH(work, nw);
     }
 }
 
-/* What the grown feature is: through or not, its centre, whether it reaches the outside, its kind.
+/* Completes a grown feature: through or not, its centre, whether it reaches the outside, its kind;
+   for a 3D stock also where its material starts and what stands around it.
    Errors: a round hole smaller than the tool; with a 2.5D stock, a cut deeper than the flutes. */
-static bool classify(const Layers *layers, const Config *cfg, Work *x, const Shape *holes, Error *err)
+static bool finish_feature(const Layers *layers, const Config *cfg, Work *x, const Shape *holes, Error *err)
 {
     double tol = cfg->tolerance, tool = cfg->tool_diameter;
     bool solid = layers->stock_is_3d;
@@ -470,7 +472,7 @@ static bool classify(const Layers *layers, const Config *cfg, Work *x, const Sha
         shape_centroid(&f->region, c);
         f->cx = c[0]; f->cy = c[1];
     }
-    f->outer = reaches_outside(&f->region, solid ? &layers->stock3d.footprint : &layers->items[x->first_layer].stock, tol);
+    f->outer = reaches_outside(&f->region, solid ? &layers->stock3d.footprint : &layers->items[x->outer_layer].stock, tol);
     if (x->is_slope) {
         /* kind set when it was made */
     } else if (x->is_circle) {
@@ -502,12 +504,12 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
     WorkList work = { 0 };
     Shape holes = { 0 };          /* 3D stock: the round holes among the through cuts */
 
-    if (layers->stock_is_3d && layers->count) through_features(layers, tol, &work, &holes);
+    if (layers->stock_is_3d) through_features(layers, tol, &work, &holes);
     for (int i = 0; i < layers->count; i++) layer_features(layers, i, tol, &work);
     slope_features(layers, tol, &work);
 
     bool ok = true;
-    for (int w = 0; w < work.count && ok; w++) ok = classify(layers, cfg, &work.items[w], &holes, err);
+    for (int w = 0; w < work.count && ok; w++) ok = finish_feature(layers, cfg, &work.items[w], &holes, err);
     for (int w = 0; w < work.count; w++) {
         if (ok) LIST_PUSH(out, work.items[w].f);
         else feature_free(&work.items[w].f);
