@@ -1,5 +1,6 @@
 #include "util.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -92,4 +93,15 @@ int cmp_double(const void *a, const void *b)
 {
     double x = *(const double *)a, y = *(const double *)b;
     return (x > y) - (x < y);
+}
+
+int arc_chord_count(double radius, double sweep, double sagitta)
+{
+    double step = 2 * PI;
+    if (radius > 0) {
+        double c = 1.0 - sagitta / radius;
+        step = c <= -1 ? 2 * PI : 2 * acos(c);
+    }
+    int n = (int)ceil(fabs(sweep) / step);
+    return n < 1 ? 1 : n;
 }

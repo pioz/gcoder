@@ -135,16 +135,21 @@ static void retract(Emit *e)
     if (e->z < e->tp->safe_z) rapid(e, e->x, e->y, e->tp->safe_z);
 }
 
-/* To (x, y, z) on a feature's path: up to safe Z, across, rapid down to the approach height above
-   the stock, then feed down. */
-static void enter(Emit *e, double x, double y, double z, int feature)
+/* To (x, y, z) on a feature's path: up to safe Z, across, rapid down to `stop`, then feed down. */
+static void enter_from(Emit *e, double x, double y, double z, double stop, int feature)
 {
     if (x != e->x || y != e->y) {
         retract(e);
         rapid(e, x, y, e->tp->safe_z);
     }
-    if (e->z > e->approach_z) rapid(e, x, y, e->approach_z);
+    if (e->z > stop) rapid(e, x, y, stop);
     feed_to(e, x, y, z, feature);
+}
+
+/* To (x, y, z) on a feature's path; the rapid descent stops at the approach height above the stock. */
+static void enter(Emit *e, double x, double y, double z, int feature)
+{
+    enter_from(e, x, y, z, e->approach_z, feature);
 }
 
 /* To (x, y, z) at a place that is already clear down to z_clear (cut by the depths before when
@@ -152,15 +157,10 @@ static void enter(Emit *e, double x, double y, double z, int feature)
    z_clear. Only for a 3D stock: on a plate no rapid ever ends below the stock top. */
 static void enter_slot(Emit *e, double x, double y, double z, double z_clear, bool cut_before, int feature)
 {
-    if (x != e->x || y != e->y) {
-        retract(e);
-        rapid(e, x, y, e->tp->safe_z);
-    }
     /* above a depth this feature cut itself the margin can be small: the machine repeats its own Z far
        better than the model knows where the stock's surface is */
     double stop = fmin(e->approach_z, z_clear + (cut_before ? REENTRY_HEIGHT : APPROACH_HEIGHT));
-    if (e->z > stop) rapid(e, x, y, stop);
-    feed_to(e, x, y, z, feature);
+    enter_from(e, x, y, z, stop, feature);
 }
 
 /* 3D stock: the layer's material to cut inside `within` that is still there when feature number idx
@@ -377,10 +377,10 @@ static double cut_bottom(const Feature *f, const Config *cfg)
     return f->through ? f->z_bottom - cfg->through_extra : f->z_bottom;
 }
 
-/* Pecks at the centre, retracting to 1 mm above the feature after each pass. */
+/* Pecks at the centre, retracting to the approach height above the feature after each pass. */
 static void cut_drill(Emit *e, const Feature *f, int idx, const DoubleList *levels)
 {
-    double up = fmin(f->z_top + 1.0, e->tp->safe_z);
+    double up = fmin(f->z_top + APPROACH_HEIGHT, e->tp->safe_z);
     enter(e, f->cx, f->cy, levels->items[0], idx);
     feed_to(e, f->cx, f->cy, up, idx);
     for (int k = 1; k < levels->count; k++) {
@@ -1403,9 +1403,7 @@ static void deep_segments(const Toolpath *tp, double z, const double lo[2], cons
                 bool ccw = mv->kind == MOVE_ARC_CCW;
                 if (ccw && sweep <= 1e-12) sweep += 2 * PI;       /* same start and end: a full turn */
                 if (!ccw && sweep >= -1e-12) sweep -= 2 * PI;
-                double step = radius > ARC_CHORD ? 2 * acos(1 - ARC_CHORD / radius) : PI / 4;
-                steps = (int)ceil(fabs(sweep) / step);
-                if (steps < 1) steps = 1;
+                steps = arc_chord_count(radius, sweep, ARC_CHORD);
             }
             double ax = px, ay = py;
             for (int k = 1; k <= steps; k++) {

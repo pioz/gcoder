@@ -177,14 +177,7 @@ static void emit_arc(Parser *p, double x1, double y1, double z1, double ci, doub
         while (sweep <= 0) sweep += 2 * PI;
         if (full) sweep = 2 * PI;
     }
-    double r = fmax(r0, r1);
-    double step = 2 * PI;
-    if (r > 0) {
-        double c = 1.0 - CHORD_SAGITTA / r;
-        step = c <= -1 ? 2 * PI : 2 * acos(c);
-    }
-    int n = (int)ceil(fabs(sweep) / step);
-    if (n < 1) n = 1;
+    int n = arc_chord_count(fmax(r0, r1), sweep, CHORD_SAGITTA);
     double sz = p->z;
     for (int k = 1; k <= n; k++) {
         double f = (double)k / n;

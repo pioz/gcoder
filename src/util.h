@@ -51,4 +51,8 @@ int cmp_double(const void *a, const void *b);     /* for qsort: ascending */
         (list)->items[(list)->count++] = (v); \
     } while (0)
 
+/* How many equal chords replace an arc of the given radius and sweep (radians, either sign) so that
+   none is farther than `sagitta` from it. At least 1. */
+int arc_chord_count(double radius, double sweep, double sagitta);
+
 #endif
