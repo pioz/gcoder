@@ -437,7 +437,6 @@ typedef struct {
     int nwarnings, nerrors;
     bool showing_result;          /* the surface shows job->result_h */
     bool has_moves;               /* false: nothing to play, the timeline is disabled */
-    bool has_map;                 /* the job has heightmaps */
     unsigned char *classes;       /* full-resolution Compare classes (sim_classify) */
     bool classes_stale;           /* the shown surface changed since they were computed */
     double classes_time;          /* GetTime() of the last classification */
@@ -937,7 +936,6 @@ static void draw_controls(const View *v, const Layout *L)
    times the last classification's duration when that is longer (large maps take a while). */
 static void sync_surface(View *v)
 {
-    if (!v->has_map) return;
     int x0, y0, x1, y1;
     player_dirty_rect(v->player, &x0, &y0, &x1, &y1);
     bool at_end = v->has_moves && player_time(v->player) >= player_duration(v->player);
@@ -997,7 +995,6 @@ int viewer_run(const Job *job, const char *screenshot_path, double screenshot_ti
     memset(&v, 0, sizeof v);
     v.job = job;
     v.has_moves = job->segments.count > 0;
-    v.has_map = job->stock_h.h != NULL && job->target_h.h != NULL && job->result_h.h != NULL;
     v.classes_stale = true;
     v.show_target = v.show_fixtures = v.show_path = true;
     for (int i = 0; i < job->issues.count; i++) {
@@ -1026,16 +1023,10 @@ int viewer_run(const Job *job, const char *screenshot_path, double screenshot_ti
 
     view_frame_stock(&v);
     rlSetClipPlanes(fmax(0.05, v.diag * 0.005), v.diag * 200 + 1000);
-    /* without heightmaps the player runs on one empty cell, so that the readout still works */
-    float empty_cell = 0;
-    HeightMap empty = { .grid = { .cell = 1, .nx = 1, .ny = 1 }, .floor = 0, .h = &empty_cell };
-    v.player = player_new(v.has_map ? &job->stock_h : &empty, &job->segments, tool_radius(&job->cfg),
-                          job->layers.stock_bottom);
-    if (v.has_map) {
-        surface_init(&v.surface, &job->stock_h, (float)job->layers.stock_top, (float)job->layers.stock_bottom);
-        v.classes = malloc((size_t)job->stock_h.grid.nx * (size_t)job->stock_h.grid.ny + 1);
-        if (!v.classes) abort();
-    }
+    v.player = player_new(&job->stock_h, &job->segments, tool_radius(&job->cfg), job->layers.stock_bottom);
+    surface_init(&v.surface, &job->stock_h, (float)job->layers.stock_top, (float)job->layers.stock_bottom);
+    v.classes = malloc((size_t)job->stock_h.grid.nx * (size_t)job->stock_h.grid.ny + 1);
+    if (!v.classes) abort();
     {
         Mesh all;             /* drawn as one mesh: overlaps do not matter on screen */
         memset(&all, 0, sizeof all);

@@ -1,4 +1,5 @@
 #include "test.h"
+#include "pipeline_helper.h"
 #include "layers.h"
 #include "shapes.h"
 
@@ -6,22 +7,15 @@
 
 #define TEST(name) static void name(void)
 
-static Config make_cfg(void)
+/* The shared configuration with a 3-mm tool. */
+static Config cfg_tool_3(void)
 {
-    Config c;
-    memset(&c, 0, sizeof c);
+    Config c = make_cfg();
     c.tool_diameter = 3;
-    c.tolerance = 0.05;
     return c;
 }
 
 static double polygon_area(int segs, double d) { return 0.5 * segs * (d / 2) * (d / 2) * sin(2 * 3.14159265358979323846 / segs); }
-
-static Mesh plate_with_hole(double x, double y, double d, int segs)
-{
-    double hole[1][3] = { { x, y, d } };
-    return shape_plate(60, 30, 3, hole, 1, segs);
-}
 
 /* A clockwise (hole) rectangle wall from z0 to z1. */
 static void add_pocket(Mesh *m, double x0, double y0, double x1, double y1, double z0, double z1)
@@ -38,7 +32,7 @@ static Mesh empty_mesh(void) { Mesh m; memset(&m, 0, sizeof m); return m; }
 TEST(new_hole_gives_one_layer_one_region)
 {
     Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = plate_with_hole(20, 15, 3, 32);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l; Error err;
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK(l.count == 1);
@@ -57,7 +51,7 @@ TEST(blind_pocket_gives_two_layers)
 {
     Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
     add_pocket(&target, 20, 10, 30, 16, 2, 3);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l; Error err;
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK(l.count == 2);
@@ -73,7 +67,7 @@ TEST(blind_pocket_gives_two_layers)
 TEST(different_tessellation_is_not_removal)
 {
     Mesh stock = plate_with_hole(20, 15, 3, 32), target = plate_with_hole(20, 15, 3, 64);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l; Error err;
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     for (int i = 0; i < l.count; i++) CHECK(shape_is_empty(&l.items[i].removal));
@@ -85,7 +79,7 @@ TEST(negative_coordinates)
 {
     Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = plate_with_hole(20, 15, 3, 32);
     shape_translate(&stock, -30, -15, 0); shape_translate(&target, -30, -15, 0);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l; Error err;
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK(l.count == 1);
@@ -116,7 +110,7 @@ static const double GROOVE[6][2] = { { 0, 3 }, { 4, 3 }, { 8, 1 }, { 12, 1 }, { 
 TEST(trimmed_3d_stock_is_one_through_cut)
 {
     Mesh stock = shape_profile_plate(40, GROOVE, 6), target = shape_profile_plate(30, GROOVE, 6);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     bool ok = layers_build_one(&stock, &target, &cfg, &l, &err);
     if (!ok) fprintf(stderr, "%s\n", err.msg);
@@ -142,7 +136,7 @@ TEST(trimmed_3d_stock_is_one_through_cut)
 TEST(thick_layer_of_a_3d_stock_holds_the_whole_slope)
 {
     Mesh stock = shape_ramp_plate(60, 30, 12, 0, 60, 30, 2), target = shape_ramp_plate(50, 30, 12, 0, 50, 30, 2);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     bool ok = layers_build_one(&stock, &target, &cfg, &l, &err);
     if (!ok) fprintf(stderr, "%s\n", err.msg);
@@ -161,7 +155,7 @@ TEST(thick_layer_of_a_3d_stock_holds_the_whole_slope)
 TEST(flat_stock_is_not_3d)
 {
     Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_ramp_plate(60, 30, 3, 0, 60, 12, 1);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK(!l.stock_is_3d);
@@ -177,7 +171,7 @@ TEST(cut_under_the_target_of_a_3d_stock_is_undercut)
     Loop slab = loop_rect(30, 0, 40, 4);
     shape_add_walls(&target, slab, 2, 3);
     loop_free(&slab);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK_CONTAINS(err.msg, "undercut: material to cut lies under the part near");
@@ -191,7 +185,7 @@ TEST(target_face_looking_down_is_undercut)
     Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
     double down[3][3] = { { 20, 10, 0 }, { 10, 10, 0 }, { 10, 20, 3 } };
     add_triangle(&target, down);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK_CONTAINS(err.msg, "undercut: a sloped target face looks down near");
@@ -203,7 +197,7 @@ TEST(target_face_looking_down_is_undercut)
 TEST(ramp_is_a_surface_not_layers)
 {
     Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_ramp_plate(60, 30, 3, 0, 60, 12, 1);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK(l.count == 1);
@@ -234,7 +228,7 @@ TEST(flat_floor_between_slopes_is_a_level)
 {
     double groove[6][2] = { { 0, 3 }, { 4, 3 }, { 8, 1 }, { 12, 1 }, { 16, 3 }, { 20, 3 } };
     Mesh stock = shape_plate(40, 20, 3, NULL, 0, 0), target = shape_profile_plate(40, groove, 6);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK(l.count == 2 && l.surface_count == 2);
@@ -253,7 +247,7 @@ TEST(overhang_above_a_slope_is_undercut)
     Loop slab = loop_rect(25, 2, 35, 6);
     shape_add_walls(&target, slab, 2.5, 3);
     loop_free(&slab);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK_CONTAINS(err.msg, "undercut: target is not reachable from above near");
@@ -267,7 +261,7 @@ TEST(almost_flat_face_looking_down_is_flat)
     Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
     double bottom[3][3] = { { 0, 0, 0 }, { 0, 30, 0 }, { 60, 0, 0.03 } };
     add_triangle(&target, bottom);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK(l.surface_count == 0);
@@ -281,7 +275,7 @@ TEST(ramp_beside_a_pocket_keeps_the_pocket_level)
     Loop pocket = loop_rect(20, 18, 30, 26);
     shape_add_walls(&target, pocket, 2, 3);
     loop_free(&pocket);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK(l.count == 2 && l.surface_count == 1);
@@ -296,7 +290,7 @@ TEST(ramp_beside_a_pocket_keeps_the_pocket_level)
 TEST(target_outside_stock_is_error)
 {
     Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(70, 30, 3, NULL, 0, 0);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l; Error err;
     CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK_CONTAINS(err.msg, "target has material outside the stock near (");
@@ -311,7 +305,7 @@ TEST(undercut_target_is_error)
     shape_add_walls(&target, small, 0, 1);
     shape_add_walls(&target, big, 1, 3);
     loop_free(&small); loop_free(&big);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l; Error err;
     CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK_CONTAINS(err.msg, "undercut: target is not reachable from above near (");
@@ -328,7 +322,7 @@ TEST(undercut_stock_is_error)
     shape_add_walls(&stock, small, 0, 1);
     shape_add_walls(&stock, big, 1, 3);
     loop_free(&small); loop_free(&big);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l; Error err;
     CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK_CONTAINS(err.msg, "undercut: stock is not reachable from above near (");
@@ -340,7 +334,7 @@ TEST(open_section_is_error)
     Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
     /* Drop the two triangles of the last wall: the target section has a gap. */
     target.nt -= 2;
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l; Error err;
     CHECK(!layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK_CONTAINS(err.msg, "target section is not closed near (");
@@ -351,7 +345,7 @@ TEST(keepout_accumulates_from_above)
 {
     Mesh stock = shape_plate(60, 30, 3, NULL, 0, 0), target = shape_plate(60, 30, 3, NULL, 0, 0);
     add_pocket(&target, 20, 10, 30, 16, 2, 3);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l; Error err;
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK(l.count == 2);
@@ -379,7 +373,7 @@ TEST(float_noise_sliver_is_not_a_sloped_face)
     int t[3] = { base, base + 1, base + 2 };
     memcpy(target.t[target.nt++], t, sizeof t);
     target.nv += 3;
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     layers_free(&l); mesh_free(&stock); mesh_free(&target);
@@ -399,7 +393,7 @@ TEST(overlapping_target_bodies_are_their_union)
     Mesh stock = slab(0, 80, 50, 0, 3);
     Mesh bodies[2] = { slab(0, 50, 50, 0, 3), slab(40, 80, 50, 0, 3) };
     MeshList s = { &stock, 1, 1 }, t = { bodies, 2, 2 };
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(layers_build(&s, &t, &cfg, &l, NULL, &err));
     CHECK(l.count == 1);
@@ -416,7 +410,7 @@ TEST(overlapping_stock_bodies_are_their_union)
     double hole[1][3] = { { 45, 25, 6 } };
     Mesh target = shape_plate(80, 50, 3, hole, 1, 64);
     MeshList s = { bodies, 2, 2 }, t = { &target, 1, 1 };
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(layers_build(&s, &t, &cfg, &l, NULL, &err));
     CHECK(l.count == 1);
@@ -432,7 +426,7 @@ TEST(overlapping_stock_bodies_are_their_union)
 static void expect_z_error(double tz0, double tz1, const char *want)
 {
     Mesh stock = slab(0, 60, 30, 0, 3), target = slab(0, 60, 30, tz0, tz1);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     bool ok = layers_build_one(&stock, &target, &cfg, &l, &err);
     CHECK(!ok);
@@ -461,7 +455,7 @@ TEST(target_off_the_stock_bottom_is_error)
 TEST(target_lower_than_stock_top_is_facing)
 {
     Mesh stock = slab(0, 60, 30, 0, 3), target = slab(0, 60, 30, 0, 2.5);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     CHECK(l.count == 2);
@@ -472,7 +466,7 @@ TEST(target_lower_than_stock_top_is_facing)
 TEST(target_within_tolerance_of_the_stock_is_accepted)
 {
     Mesh stock = slab(0, 60, 30, 0, 3), target = slab(0, 60, 30, -0.04, 3.04);
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Layers l = { 0 }; Error err = { { 0 } };
     CHECK(layers_build_one(&stock, &target, &cfg, &l, &err));
     layers_free(&l); mesh_free(&stock); mesh_free(&target);
@@ -482,7 +476,7 @@ TEST(target_within_tolerance_of_the_stock_is_accepted)
    piece at their common centre, and as one group through both layers. */
 TEST(small_ignored_pieces_are_recorded_together)
 {
-    Config cfg = make_cfg();
+    Config cfg = cfg_tool_3();
     Mesh stock = plate(), target = plate();
     add_rect_hole(&target, 10, 10, 10.03, 10.03, 0, 3);
     add_rect_hole(&target, 50, 20, 50.03, 20.03, 0, 3);

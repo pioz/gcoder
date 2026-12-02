@@ -605,18 +605,11 @@ TEST(target_below_the_stock_is_refused)
     result_free(&r);
 }
 
-/* A plate with one 64-gon hole of diameter d at (30, 15). */
-static Mesh plate_hole(double d)
-{
-    double holes[1][3] = { { 30, 15, d } };
-    return shape_plate(60, 30, 3, holes, 1, 64);
-}
-
 TEST(hole_enlarged_by_012_is_bored_end_to_end)
 {
     Dir d = make_dir("", "2");
-    write_stl(&d, "stock", plate_hole(3.0));
-    write_stl(&d, "target", plate_hole(3.12));
+    write_stl(&d, "stock", plate_with_hole(30, 15, 3.0, 64));
+    write_stl(&d, "target", plate_with_hole(30, 15, 3.12, 64));
     char *argv[] = { "gcoder", d.conf };
     Result r = run(argv, 2);
     CHECK(r.code == 0);
@@ -630,8 +623,8 @@ TEST(hole_enlarged_by_012_is_bored_end_to_end)
 TEST(difference_thinner_than_tolerance_is_reported)
 {
     Dir d = make_dir("", "2");
-    write_stl(&d, "stock", plate_hole(3.0));
-    write_stl(&d, "target", plate_hole(3.06));
+    write_stl(&d, "stock", plate_with_hole(30, 15, 3.0, 64));
+    write_stl(&d, "target", plate_with_hole(30, 15, 3.06, 64));
     FILE *stale = fopen(d.nc, "w");
     fputs("(stale)\n", stale);
     fclose(stale);
@@ -720,7 +713,7 @@ TEST(write_failure_removes_the_stale_output)
 {
     Dir d = make_dir("", "2");
     write_stl(&d, "stock", plate());
-    write_stl(&d, "target", plate_hole(4));
+    write_stl(&d, "target", plate_with_hole(30, 15, 4, 64));
     write_stale(d.nc);
     char tmp[400];
     snprintf(tmp, sizeof tmp, "%s.tmp", d.nc);
@@ -739,7 +732,7 @@ TEST(output_over_a_model_is_refused)
     Dir d = make_dir("", "2");
     write_conf(&d, "models: {stock: stock.stl, target: target.stl}\ntool: {diameter: 2}\noutput: stock.stl\n");
     write_stl(&d, "stock", plate());
-    write_stl(&d, "target", plate_hole(4));
+    write_stl(&d, "target", plate_with_hole(30, 15, 4, 64));
     char *argv[] = { "gcoder", d.conf };
     Result r = run(argv, 2);
     CHECK(r.code == 1);
@@ -753,7 +746,7 @@ TEST(open_target_is_named)
 {
     Dir d = make_dir("", "2");
     write_stl(&d, "stock", plate());
-    Mesh target = plate_hole(4);           /* walls only, written as they are */
+    Mesh target = plate_with_hole(30, 15, 4, 64);           /* walls only, written as they are */
     char p[512];
     snprintf(p, sizeof p, "%s/target.stl", d.dir);
     Error e = { { 0 } };

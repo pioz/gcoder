@@ -1,21 +1,10 @@
 #include "test.h"
+#include "pipeline_helper.h"
 #include "gcode.h"
 
 #include <stdlib.h>
 
 #define TEST(name) static void name(void)
-
-static Config make_cfg(void)
-{
-    Config c;
-    memset(&c, 0, sizeof c);
-    c.tool_diameter = 2.0;
-    c.flute_length = 8.0;
-    c.spindle_rpm = 18000;
-    c.feed_xy = 300; c.feed_z = 100; c.rapid_rate = 1500;
-    c.z_zero = ZERO_STOCK_TOP;
-    return c;
-}
 
 static void add(Toolpath *tp, MoveKind k, double x, double y, double z, double i, double j,
                 double feed, int feature)

@@ -39,7 +39,7 @@ static Shape disc(double cx, double cy, double d, int segs) { return from_loop(l
 static double regular_polygon_area(double d, int segs) { return 0.5 * segs * (d / 2) * (d / 2) * sin(2 * PI / segs); }
 
 /* Section of a 10x10 plate with a 4 mm 64-gon hole at its centre, translated by (dx, dy). */
-static Shape plate_with_hole(double dx, double dy)
+static Shape region_with_hole(double dx, double dy)
 {
     double hole[1][3] = { { 5, 5, 4 } };
     Mesh m = shape_plate(10, 10, 2, hole, 1, 64);
@@ -143,7 +143,7 @@ TEST(section_of_plate_wall_gives_four_segments)
 
 TEST(shape_from_segments_plate_with_hole)
 {
-    Shape s = plate_with_hole(0, 0);
+    Shape s = region_with_hole(0, 0);
     CHECK(s.count == 2);
     if (s.count == 2) {
         CHECK(ring_area(&s.items[0]) > 0);
@@ -446,7 +446,7 @@ TEST(negative_coordinates)
     const double dx = -30, dy = -15;
     Shape a, b;
 
-    a = plate_with_hole(0, 0); b = plate_with_hole(dx, dy);
+    a = region_with_hole(0, 0); b = region_with_hole(dx, dy);
     CHECK(b.count == 2);
     CHECK_NEAR(shape_area(&b), shape_area(&a), 1e-6);
     CHECK(!shape_contains(&b, 5 + dx, 5 + dy));

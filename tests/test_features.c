@@ -1,4 +1,5 @@
 #include "test.h"
+#include "pipeline_helper.h"
 #include "cut_features.h"
 #include "layers.h"
 #include "toolpath.h"
@@ -7,23 +8,6 @@
 #include <stdlib.h>
 
 #define TEST(name) static void name(void)
-
-static Config make_cfg(void)
-{
-    Config c;
-    memset(&c, 0, sizeof c);
-    c.tool_diameter = 2.0;
-    c.flute_length = 8.0;
-    c.through_extra = 0.3;
-    c.tolerance = 0.05;
-    return c;
-}
-
-static Mesh plate_with_hole(double x, double y, double d)
-{
-    double hole[1][3] = { { x, y, d } };
-    return shape_plate(60, 30, 3, hole, 1, 64);
-}
 
 /* Builds layers and features; returns the result of features_find. */
 static bool run(const Mesh *stock, const Mesh *target, const Config *cfg, FeatureList *f, Error *err)
@@ -38,7 +22,7 @@ static bool run(const Mesh *stock, const Mesh *target, const Config *cfg, Featur
 
 TEST(hole_of_tool_diameter_is_drill)
 {
-    Mesh stock = plate(), target = plate_with_hole(20, 15, 2.0);
+    Mesh stock = plate(), target = plate_with_hole(20, 15, 2.0, 64);
     Config cfg = make_cfg();
     FeatureList f; Error err;
     CHECK(run(&stock, &target, &cfg, &f, &err));
@@ -55,7 +39,7 @@ TEST(hole_of_tool_diameter_is_drill)
 
 TEST(larger_hole_is_bore)
 {
-    Mesh stock = plate(), target = plate_with_hole(20, 15, 5.0);
+    Mesh stock = plate(), target = plate_with_hole(20, 15, 5.0, 64);
     Config cfg = make_cfg();
     FeatureList f; Error err;
     CHECK(run(&stock, &target, &cfg, &f, &err));
@@ -71,7 +55,7 @@ TEST(larger_hole_is_bore)
 /* Finishing precision is 0.005 mm radial: a drill is only within 0.01 of the tool diameter. */
 static FeatureList one_hole(double d, bool *ok, Error *err)
 {
-    Mesh stock = plate(), target = plate_with_hole(20, 15, d);
+    Mesh stock = plate(), target = plate_with_hole(20, 15, d, 64);
     Config cfg = make_cfg();
     FeatureList f;
     *ok = run(&stock, &target, &cfg, &f, err);
@@ -111,7 +95,7 @@ TEST(hole_002_under_tool_is_error)
 
 TEST(smaller_hole_is_error)
 {
-    Mesh stock = plate(), target = plate_with_hole(20, 15, 1.5);
+    Mesh stock = plate(), target = plate_with_hole(20, 15, 1.5, 64);
     Config cfg = make_cfg();
     FeatureList f; Error err = { { 0 } };
     CHECK(!run(&stock, &target, &cfg, &f, &err));
@@ -123,7 +107,7 @@ TEST(smaller_hole_is_error)
 
 TEST(enlarging_existing_hole_is_bore)
 {
-    Mesh stock = plate_with_hole(20, 15, 3), target = plate_with_hole(20, 15, 5);
+    Mesh stock = plate_with_hole(20, 15, 3, 64), target = plate_with_hole(20, 15, 5, 64);
     Config cfg = make_cfg();
     FeatureList f; Error err;
     CHECK(run(&stock, &target, &cfg, &f, &err));
@@ -138,7 +122,7 @@ TEST(enlarging_existing_hole_is_bore)
 
 TEST(enlarging_off_centre_hole_is_one_bore)
 {
-    Mesh stock = plate_with_hole(20, 15, 3), target = plate_with_hole(21, 15, 5);
+    Mesh stock = plate_with_hole(20, 15, 3, 64), target = plate_with_hole(21, 15, 5, 64);
     Config cfg = make_cfg();
     FeatureList f; Error err;
     CHECK(run(&stock, &target, &cfg, &f, &err));
@@ -240,7 +224,7 @@ TEST(blind_circle_small_is_bore_large_is_pocket)
 
 TEST(same_region_across_layers_merges)
 {
-    Mesh stock = plate(), target = plate_with_hole(20, 15, 2.0);
+    Mesh stock = plate(), target = plate_with_hole(20, 15, 2.0, 64);
     add_rect_hole(&target, 40, 10, 50, 16, 2, 3);
     Config cfg = make_cfg();
     FeatureList f; Error err;
@@ -261,7 +245,7 @@ TEST(same_region_across_layers_merges)
 
 TEST(depth_beyond_flute_length_is_error)
 {
-    Mesh stock = plate(), target = plate_with_hole(20, 15, 2.0);
+    Mesh stock = plate(), target = plate_with_hole(20, 15, 2.0, 64);
     Config cfg = make_cfg();
     cfg.flute_length = 2;
     FeatureList f; Error err = { { 0 } };
@@ -301,7 +285,7 @@ TEST(hole_enlarged_by_012_is_bore)
 {
     Config cfg = make_cfg();
     FeatureList f; IssueList is = { 0 }; Error err = { { 0 } };
-    CHECK(run_with_issues(plate_with_hole(20, 15, 3.0), plate_with_hole(20, 15, 3.12), &cfg, &f, &is, &err));
+    CHECK(run_with_issues(plate_with_hole(20, 15, 3.0, 64), plate_with_hole(20, 15, 3.12, 64), &cfg, &f, &is, &err));
     CHECK(f.count == 1);
     if (f.count == 1) { CHECK(f.items[0].kind == FEAT_BORE); CHECK_NEAR(f.items[0].diameter, 3.12, 1e-6); }
     CHECK(ignored_warnings(&is) == 0);
@@ -312,7 +296,7 @@ TEST(hole_enlarged_by_006_is_ignored_with_warning)
 {
     Config cfg = make_cfg();
     FeatureList f; IssueList is = { 0 }; Error err = { { 0 } };
-    CHECK(run_with_issues(plate_with_hole(20, 15, 3.0), plate_with_hole(20, 15, 3.06), &cfg, &f, &is, &err));
+    CHECK(run_with_issues(plate_with_hole(20, 15, 3.0, 64), plate_with_hole(20, 15, 3.06, 64), &cfg, &f, &is, &err));
     CHECK(f.count == 0);
     CHECK(ignored_warnings(&is) == 1);
     if (is.count == 1) {
@@ -328,7 +312,7 @@ TEST(hole_enlarged_by_006_is_ignored_with_warning)
 TEST(ignored_difference_is_recorded_once_and_reported_in_place)
 {
     Config cfg = make_cfg();
-    Mesh stock = plate_with_hole(20, 15, 3.0), target = plate_with_hole(20, 15, 3.06);
+    Mesh stock = plate_with_hole(20, 15, 3.0, 64), target = plate_with_hole(20, 15, 3.06, 64);
     add_rect_hole(&target, 40, 10, 50, 16, 2, 3);                 /* a pocket: two layers */
     MeshList s = { &stock, 1, 1 }, t = { &target, 1, 1 };
     Layers l; Error err = { { 0 } };
@@ -393,7 +377,7 @@ TEST(tessellation_noise_is_no_feature)
     Config cfg = make_cfg();
     FeatureList f; IssueList is = { 0 }; Error err = { { 0 } };
     double h32[1][3] = { { 20, 15, 3 } };
-    CHECK(run_with_issues(shape_plate(60, 30, 3, h32, 1, 32), plate_with_hole(20, 15, 3), &cfg, &f, &is, &err));
+    CHECK(run_with_issues(shape_plate(60, 30, 3, h32, 1, 32), plate_with_hole(20, 15, 3, 64), &cfg, &f, &is, &err));
     CHECK(f.count == 0);
     features_free(&f); issues_free(&is);
 }
@@ -457,7 +441,7 @@ static Toolpath square_pass(double z)
 /* The film around a hole enlarged by less than the tolerance, through two layers. */
 static bool film_layers(const Config *cfg, Layers *l)
 {
-    Mesh stock = plate_with_hole(20, 15, 3.0), target = plate_with_hole(20, 15, 3.06);
+    Mesh stock = plate_with_hole(20, 15, 3.0, 64), target = plate_with_hole(20, 15, 3.06, 64);
     add_rect_hole(&target, 40, 10, 50, 16, 2, 3);                 /* a pocket: two layers */
     MeshList s = { &stock, 1, 1 }, t = { &target, 1, 1 };
     Error err = { { 0 } };

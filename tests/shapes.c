@@ -274,6 +274,12 @@ static void reverse_loop(Loop *l)
 
 Mesh plate(void) { return shape_plate(60, 30, 3, NULL, 0, 0); }
 
+Mesh plate_with_hole(double x, double y, double d, int segs)
+{
+    double hole[1][3] = { { x, y, d } };
+    return shape_plate(60, 30, 3, hole, 1, segs);
+}
+
 void add_rect_hole(Mesh *m, double x0, double y0, double x1, double y1, double z0, double z1)
 {
     Loop l = loop_rect(x0, y0, x1, y1);
