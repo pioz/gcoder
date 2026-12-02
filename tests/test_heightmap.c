@@ -131,11 +131,78 @@ TEST(target_map_matches_the_model_footprint)
     shape_free(&foot);
 }
 
+/* The maps against a plain reading of the layers, cell by cell: the height is the top of the first
+   layer that holds the cell's centre, and in a 3D stock every run of layers below it that does not
+   is a gap. The stock has a groove (sloped faces) and a closed cavity, the target is narrower. Cells
+   within a hair of an outline are left out: the two ways of asking "inside?" may round apart there. */
+TEST(maps_match_a_cell_by_cell_reading_of_the_layers)
+{
+    static const double groove[6][2] = { { 0, 3 }, { 4, 3 }, { 8, 1 }, { 12, 1 }, { 16, 3 }, { 20, 3 } };
+    Config cfg = make_cfg();
+    Mesh stock = shape_profile_plate(40, groove, 6), target = shape_profile_plate(30, groove, 6);
+    Loop cavity = loop_rect(5, 16.5, 15, 19.5);
+    shape_add_walls(&stock, cavity, 1, 2);
+    shape_add_walls(&target, cavity, 1, 2);
+    loop_free(&cavity);
+    Layers L;
+    if (!build_layers(stock, target, &cfg, &L)) return;
+    CHECK(L.stock_is_3d);
+    for (int role = 0; role < 2; role++) {
+        bool is_target = role == 1;
+        HeightMap h;
+        heightmap_from_layers(&L, is_target, tool_radius(&cfg), &h);
+        CHECK((h.voids != NULL) == !is_target);
+        const Grid *g = &h.grid;
+        long checked = 0, wrong_height = 0, wrong_gaps = 0, with_gaps = 0;
+        for (int iy = 0; iy < g->ny; iy += 3)
+            for (int ix = 0; ix < g->nx; ix += 3) {
+                double x = grid_cell_x(g, ix), y = grid_cell_y(g, iy), e = 1e-6;
+                size_t i = (size_t)iy * (size_t)g->nx + (size_t)ix;
+                float want = h.floor;
+                bool started = false, was_in = false, clear = true;
+                float open = NAN;
+                int gap = h.voids ? h.voids->first[i] : -1;
+                bool gaps_ok = true;
+                for (int k = 0; k < L.count && clear; k++) {
+                    const Shape *sec = is_target ? &L.items[k].target : &L.items[k].stock;
+                    bool in = shape_contains(sec, x, y);
+                    clear = in == shape_contains(sec, x + e, y) && in == shape_contains(sec, x - e, y)
+                         && in == shape_contains(sec, x, y + e) && in == shape_contains(sec, x, y - e);
+                    float z = (float)L.items[k].z_top;
+                    if (in && !started) { started = true; want = z; }
+                    if (started && was_in && !in) open = z;
+                    if (started && !was_in && in && !isnan(open)) {
+                        if (gap < 0 || h.voids->items[gap].top != open || h.voids->items[gap].bottom != z) gaps_ok = false;
+                        else gap = h.voids->items[gap].next;
+                        open = NAN;
+                        with_gaps++;
+                    }
+                    was_in = in;
+                }
+                if (!clear) continue;
+                if (!isnan(open)) {           /* nothing below: the gap goes all the way down */
+                    if (gap < 0 || h.voids->items[gap].top != open || h.voids->items[gap].bottom != -INFINITY) gaps_ok = false;
+                    else gap = h.voids->items[gap].next;
+                }
+                checked++;
+                if (h.h[i] != want) wrong_height++;
+                if (h.voids && (!gaps_ok || gap >= 0)) wrong_gaps++;
+            }
+        CHECK(checked > 10000);
+        CHECK(wrong_height == 0);
+        CHECK(wrong_gaps == 0);
+        if (!is_target) CHECK(with_gaps > 100);        /* the cavity is there */
+        heightmap_free(&h);
+    }
+    layers_free(&L);
+}
+
 int main(void)
 {
     RUN(cell_scales_with_the_tool);
     RUN(heightmap_of_plate_with_hole);
     RUN(heightmap_negative_coordinates);
     RUN(target_map_matches_the_model_footprint);
+    RUN(maps_match_a_cell_by_cell_reading_of_the_layers);
     TEST_MAIN_END;
 }

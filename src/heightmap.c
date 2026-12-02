@@ -47,19 +47,16 @@ void heightmap_free(HeightMap *h)
 
 /* ---- rasterising shapes ---- */
 
-/* Sets every cell whose centre lies inside the shape (even-odd over all rings) and is still at
-   floor to z. Scanline fill: per row, the crossings of the ring edges with the row's centre line. */
-static void fill_shape(HeightMap *h, const Shape *s, float z)
+/* The crossings of the shape's ring edges with the centre line of every row, sorted along the row:
+   row iy has them at xs[start[iy]] .. xs[start[iy + 1]]. An edge crosses the centre line y of a row
+   when exactly one of its ends is at or below y. The caller frees both arrays. */
+static void row_crossings(const Grid *g, const Shape *s, int **start_out, double **xs_out)
 {
-    const Grid *g = &h->grid;
-    int nedges = 0;
-    for (int r = 0; r < s->count; r++) nedges += s->items[r].n;
-    if (nedges == 0 || g->ny <= 0) return;
-    /* Two passes over the edges: count the crossings of each row, then store them row by row. An
-       edge crosses the centre line y of a row when exactly one of its ends is at or below y. */
-    int *start = calloc((size_t)g->ny + 1, sizeof *start);
+    int ny = g->ny > 0 ? g->ny : 0;
+    int *start = calloc((size_t)ny + 1, sizeof *start);
     if (!start) abort();
     double *xs = NULL;
+    /* two passes over the edges: count the crossings of each row, then store them row by row */
     for (int pass = 0; pass < 2; pass++) {
         for (int r = 0; r < s->count; r++) {
             const Ring *ring = &s->items[r];
@@ -69,7 +66,7 @@ static void fill_shape(HeightMap *h, const Shape *s, float z)
                 if (!(yhi > ylo)) continue;
                 int iy0 = grid_first_centre_at_or_after(g->y0, g->cell, ylo) - 1, iy1 = grid_last_centre_at_or_before(g->y0, g->cell, yhi) + 1;
                 if (iy0 < 0) iy0 = 0;
-                if (iy1 > g->ny - 1) iy1 = g->ny - 1;
+                if (iy1 > ny - 1) iy1 = ny - 1;
                 for (int iy = iy0; iy <= iy1; iy++) {
                     double y = grid_cell_y(g, iy);
                     if ((a[1] <= y) == (b[1] <= y)) continue;
@@ -79,24 +76,49 @@ static void fill_shape(HeightMap *h, const Shape *s, float z)
             }
         }
         if (pass == 0) {
-            for (int iy = 0; iy < g->ny; iy++) start[iy + 1] += start[iy];
-            xs = malloc((size_t)(start[g->ny] ? start[g->ny] : 1) * sizeof *xs);
+            for (int iy = 0; iy < ny; iy++) start[iy + 1] += start[iy];
+            xs = malloc((size_t)(start[ny] ? start[ny] : 1) * sizeof *xs);
             if (!xs) abort();
         }
     }
-    /* the second pass moved each row's start to its end: row iy now spans start[iy - 1] .. start[iy] */
+    /* the second pass moved each row's start to its end: back to the start */
+    for (int iy = ny; iy > 0; iy--) start[iy] = start[iy - 1];
+    start[0] = 0;
+    for (int iy = 0; iy < ny; iy++)
+        if (start[iy + 1] - start[iy] >= 2)
+            qsort(xs + start[iy], (size_t)(start[iy + 1] - start[iy]), sizeof *xs, cmp_double);
+    *start_out = start;
+    *xs_out = xs;
+}
+
+/* The k-th run of cells of a row whose centres are inside the shape (even-odd), from the row's n
+   sorted crossings: first cell and one past the last, clamped to the grid. False when it is empty. */
+static bool row_run(const Grid *g, const double *row_xs, int k, int *first, int *end)
+{
+    int ix0 = grid_first_centre_at_or_after(g->x0, g->cell, row_xs[2 * k]);
+    int ix1 = grid_first_centre_at_or_after(g->x0, g->cell, row_xs[2 * k + 1]) - 1;     /* centre < right crossing */
+    if (ix0 < 0) ix0 = 0;
+    if (ix1 > g->nx - 1) ix1 = g->nx - 1;
+    *first = ix0;
+    *end = ix1 + 1;
+    return ix0 <= ix1;
+}
+
+/* Sets every cell whose centre lies inside the shape (even-odd over all rings) and is still at
+   floor to z. Scanline fill. */
+static void fill_shape(HeightMap *h, const Shape *s, float z)
+{
+    const Grid *g = &h->grid;
+    int *start;
+    double *xs;
+    row_crossings(g, s, &start, &xs);
     for (int iy = 0; iy < g->ny; iy++) {
-        int from = iy ? start[iy - 1] : 0, n = start[iy] - from;
-        if (n < 2) continue;
-        double *row_xs = xs + from;
-        qsort(row_xs, (size_t)n, sizeof *row_xs, cmp_double);
+        int n = start[iy + 1] - start[iy];
         float *row = &h->h[(size_t)iy * (size_t)g->nx];
-        for (int k = 0; k + 1 < n; k += 2) {
-            int ix0 = grid_first_centre_at_or_after(g->x0, g->cell, row_xs[k]);
-            int ix1 = grid_first_centre_at_or_after(g->x0, g->cell, row_xs[k + 1]) - 1;     /* centre < right crossing */
-            if (ix0 < 0) ix0 = 0;
-            if (ix1 > g->nx - 1) ix1 = g->nx - 1;
-            for (int ix = ix0; ix <= ix1; ix++)
+        for (int k = 0; 2 * k + 1 < n; k++) {
+            int first, end;
+            if (!row_run(g, xs + start[iy], k, &first, &end)) continue;
+            for (int ix = first; ix < end; ix++)
                 if (row[ix] == h->floor) row[ix] = z;
         }
     }
@@ -166,61 +188,128 @@ double heightmap_cell_count(const Layers *layers, double tool_radius)
     return (double)g.nx * (double)g.ny;
 }
 
-/* The gaps under the top of each cell of the stock map: the runs of layers, below the first one that
-   holds the cell, whose stock section does not. */
-static Voids *stock_voids(const Layers *layers, const HeightMap *stock)
+/* The cells of a layer's section, row by row, as the cell indices where each row goes in or out of
+   it: row iy has them at at[start[iy]] .. at[start[iy + 1]], ascending. */
+typedef struct { int *at; int count, cap; int *start; } Runs;
+
+static void runs_free(Runs *r)
 {
-    const Grid *g = &stock->grid;
-    size_t n = grid_cell_count(g);
-    Voids *v = calloc(1, sizeof *v);
-    int *last = malloc((n ? n : 1) * sizeof *last);
-    float *open = malloc((n ? n : 1) * sizeof *open);          /* top of the gap a cell is in, or NAN */
-    if (!v) abort();
-    v->refs = 1;
-    v->first = malloc((n ? n : 1) * sizeof *v->first);
-    if (!v->first || !last || !open) abort();
-    for (size_t i = 0; i < n; i++) { v->first[i] = last[i] = -1; open[i] = NAN; }
-    HeightMap in;
-    heightmap_alloc(&in, g, 0);
-    for (int k = 0; k <= layers->count; k++) {
-        /* one pass more than there are layers: below the last one nothing holds any cell */
-        const Layer *L = k < layers->count ? &layers->items[k] : NULL;
-        float z = L ? (float)L->z_top : (float)layers->stock_bottom;
-        if (L) {
-            memset(in.h, 0, n * sizeof *in.h);
-            fill_shape(&in, &L->stock, 1);
-        }
-        for (size_t i = 0; i < n; i++) {
-            if (stock->h[i] == stock->floor || stock->h[i] < z) continue;      /* no material above this layer */
-            bool here = L && in.h[i] != 0;
-            if (!here && isnan(open[i])) open[i] = z;
-            if ((here || !L) && !isnan(open[i])) {
-                Gap gap = { open[i], L ? z : -INFINITY, -1 };
-                if (!L && open[i] <= (float)layers->stock_bottom) { open[i] = NAN; continue; }   /* the stock's own bottom */
-                LIST_PUSH(v, gap);
-                if (last[i] < 0) v->first[i] = v->count - 1; else v->items[last[i]].next = v->count - 1;
-                last[i] = v->count - 1;
-                open[i] = NAN;
+    free(r->at);
+    free(r->start);
+    memset(r, 0, sizeof *r);
+}
+
+static void runs_of(const Grid *g, const Shape *s, Runs *out)
+{
+    memset(out, 0, sizeof *out);
+    int *start;
+    double *xs;
+    row_crossings(g, s, &start, &xs);
+    out->start = calloc((size_t)(g->ny > 0 ? g->ny : 0) + 1, sizeof *out->start);
+    if (!out->start) abort();
+    for (int iy = 0; iy < g->ny; iy++) {
+        int n = start[iy + 1] - start[iy];
+        for (int k = 0; 2 * k + 1 < n; k++) {
+            int first, end;
+            if (!row_run(g, xs + start[iy], k, &first, &end)) continue;
+            if (out->count + 2 > out->cap) {
+                out->cap = out->cap ? out->cap * 2 : 256;
+                out->at = realloc(out->at, (size_t)out->cap * sizeof *out->at);
+                if (!out->at) abort();
             }
+            out->at[out->count++] = first;
+            out->at[out->count++] = end;
         }
+        out->start[iy + 1] = out->count;
     }
-    heightmap_free(&in);
-    free(last);
-    free(open);
-    return v;
+    free(xs);
+    free(start);
+}
+
+/* While the maps are made: the gaps under the top of each cell of a 3D stock's map, the runs of
+   layers, below the first one that holds the cell, whose stock section does not. */
+typedef struct {
+    Voids *v;
+    int *last;                    /* per cell: its last gap so far, or -1 */
+    float *open;                  /* per cell: the top of the gap it is in, or NAN */
+} GapMaker;
+
+static void gap_close(GapMaker *m, size_t i, float bottom)
+{
+    Gap gap = { m->open[i], bottom, -1 };
+    LIST_PUSH(m->v, gap);
+    if (m->last[i] < 0) m->v->first[i] = m->v->count - 1; else m->v->items[m->last[i]].next = m->v->count - 1;
+    m->last[i] = m->v->count - 1;
+    m->open[i] = NAN;
 }
 
 void heightmap_from_layers(const Layers *layers, bool target, double tool_radius, HeightMap *out)
 {
     Grid g = layers_grid(layers, tool_radius);
     heightmap_alloc(out, &g, (float)(layers->stock_bottom - 1.0));
-    /* top to bottom: the first layer that contains a cell is the highest */
-    for (int i = 0; i < layers->count; i++) {
-        const Layer *L = &layers->items[i];
-        fill_shape(out, target ? &L->target : &L->stock, (float)L->z_top);
+    size_t n = grid_cell_count(&g);
+    GapMaker gaps = { NULL, NULL, NULL };
+    if (!target && layers->stock_is_3d) {
+        gaps.v = calloc(1, sizeof *gaps.v);
+        gaps.last = malloc((n ? n : 1) * sizeof *gaps.last);
+        gaps.open = malloc((n ? n : 1) * sizeof *gaps.open);
+        if (!gaps.v) abort();
+        gaps.v->refs = 1;
+        gaps.v->first = malloc((n ? n : 1) * sizeof *gaps.v->first);
+        if (!gaps.v->first || !gaps.last || !gaps.open) abort();
+        for (size_t i = 0; i < n; i++) { gaps.v->first[i] = gaps.last[i] = -1; gaps.open[i] = NAN; }
+    }
+    /* Top to bottom. Only the cells that enter or leave the section from one layer to the next are
+       touched: the first layer that holds a cell gives its height; in a 3D stock, a cell that leaves
+       opens a gap and one that comes back closes it. */
+    Runs above, here;
+    Shape nothing = { 0 };
+    runs_of(&g, &nothing, &above);
+    for (int k = 0; k < layers->count; k++) {
+        const Layer *L = &layers->items[k];
+        float z = (float)L->z_top;
+        runs_of(&g, target ? &L->target : &L->stock, &here);
+        for (int iy = 0; iy < g.ny; iy++) {
+            const int *a = above.at + above.start[iy], *a_end = above.at + above.start[iy + 1];
+            const int *b = here.at + here.start[iy], *b_end = here.at + here.start[iy + 1];
+            size_t row = (size_t)iy * (size_t)g.nx;
+            bool inside = false;      /* in this layer's section, after the indices taken so far */
+            int from = -1;            /* where a stretch of cells that change began, or -1 */
+            while (a < a_end || b < b_end) {
+                int at;
+                bool in_here = inside;        /* before the index taken now: it holds up to that cell */
+                if (b == b_end || (a < a_end && *a <= *b)) at = *a++;
+                else { at = *b++; inside = !inside; }
+                if (from < 0) { from = at; continue; }
+                /* the cells from..at-1 change; no index lies between them, so all go the same way */
+                for (int ix = from; ix < at; ix++) {
+                    size_t i = row + (size_t)ix;
+                    if (in_here) {
+                        if (out->h[i] == out->floor) out->h[i] = z;
+                        if (gaps.v && !isnan(gaps.open[i])) gap_close(&gaps, i, z);
+                    } else if (gaps.v) {
+                        gaps.open[i] = z;
+                    }
+                }
+                from = -1;
+            }
+        }
+        runs_free(&above);
+        above = here;
+    }
+    runs_free(&above);
+    if (gaps.v) {
+        /* below the last layer nothing holds any cell: the gaps still open go all the way down */
+        for (size_t i = 0; i < n; i++) {
+            if (isnan(gaps.open[i])) continue;
+            if (gaps.open[i] <= (float)layers->stock_bottom) continue;     /* the stock's own bottom */
+            gap_close(&gaps, i, -INFINITY);
+        }
+        free(gaps.last);
+        free(gaps.open);
+        out->voids = gaps.v;
     }
     for (int k = 0; target && k < layers->surface_count; k++) lower_to_surface(out, &layers->surfaces[k]);
-    if (!target && layers->stock_is_3d) out->voids = stock_voids(layers, out);
 }
 
 bool heightmap_matches_footprint(const HeightMap *target, const Shape *footprint, double *x, double *y)
