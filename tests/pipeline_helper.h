@@ -15,7 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* A 2 mm tool and the config defaults. */
+/* A 2 mm tool and plain cutting values; everything else zero (so z_zero is ZERO_STOCK_TOP, not the
+   config file's default). */
 static inline Config make_cfg(void)
 {
     Config c;

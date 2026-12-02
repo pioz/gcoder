@@ -95,6 +95,7 @@ TEST(header_states_zero)
 {
     Config cfg = make_cfg();
     Toolpath tp = sample_path();
+    cfg.z_zero = ZERO_STOCK_TOP;
     cfg.offset_x = 1.5; cfg.offset_y = -2;
     char *t = write_text(&tp, &cfg, NULL);
     CHECK_CONTAINS(t, "(Zero: X0 Y0 = model origin + offset [1.5, -2]; Z0 = stock top)");
