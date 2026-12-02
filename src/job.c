@@ -3,7 +3,7 @@
 #include <math.h>
 #include <string.h>
 
-static void release(Job *job)
+void job_free(Job *job)
 {
     heightmap_free(&job->result_h);
     heightmap_free(&job->target_h);
@@ -16,8 +16,6 @@ static void release(Job *job)
     models_free(&job->models);
     issues_free(&job->issues);
 }
-
-void job_free(Job *job) { release(job); }
 
 static bool check_grid_size(const Job *job, Error *err)
 {
@@ -123,7 +121,7 @@ failed:
         Config keep = job->cfg;
         IssueList issues = job->issues;
         memset(&job->issues, 0, sizeof job->issues);
-        release(job);
+        job_free(job);
         memset(job, 0, sizeof *job);
         job->cfg = keep;
         job->issues = issues;

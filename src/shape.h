@@ -41,6 +41,7 @@ double shape_boundary_distance(const Shape *s, double x, double y);    /* unsign
 /* Least-squares circle; true if the ring has >= 8 vertices, all within tol of it. */
 bool   ring_fit_circle(const Ring *r, double tol, double *cx, double *cy, double *radius);
 void   shape_copy(const Shape *src, Shape *dst);
+void   shape_union_into(Shape *acc, const Shape *more);               /* acc becomes the union of the two */
 void   shape_free(Shape *s);
 double polyline_length(const Polyline *p);
 void   seglist_free(SegList *l);

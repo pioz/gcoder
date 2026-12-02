@@ -204,7 +204,7 @@ int cli_main(int argc, char **argv, FILE *out, FILE *errout, ViewerFn viewer)
         char output[sizeof job.cfg.output];
         if (job.cfg.output[0]) snprintf(output, sizeof output, "%s", job.cfg.output);
         else config_default_output(config, output, sizeof output);
-        if (!config_same_file(output, config)) remove_output(output);
+        if (!path_same_file(output, config)) remove_output(output);
         job_free(&job);
         return 1;
     }

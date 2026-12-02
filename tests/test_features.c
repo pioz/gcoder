@@ -18,30 +18,6 @@ static Config make_cfg(void)
     return c;
 }
 
-static void reverse_loop(Loop *l)
-{
-    for (int a = 0, b = l->n - 1; a < b; a++, b--)
-        for (int k = 0; k < 2; k++) { double t = l->xy[2 * a + k]; l->xy[2 * a + k] = l->xy[2 * b + k]; l->xy[2 * b + k] = t; }
-}
-
-/* A clockwise (hole) wall loop from z0 to z1. */
-static void add_rect_hole(Mesh *m, double x0, double y0, double x1, double y1, double z0, double z1)
-{
-    Loop l = loop_rect(x0, y0, x1, y1);
-    reverse_loop(&l);
-    shape_add_walls(m, l, z0, z1);
-    loop_free(&l);
-}
-
-static void add_circle_hole(Mesh *m, double x, double y, double d, double z0, double z1)
-{
-    Loop l = loop_circle(x, y, d, 64);
-    reverse_loop(&l);
-    shape_add_walls(m, l, z0, z1);
-    loop_free(&l);
-}
-
-static Mesh plate(void) { return shape_plate(60, 30, 3, NULL, 0, 0); }
 static Mesh plate_with_hole(double x, double y, double d)
 {
     double hole[1][3] = { { x, y, d } };

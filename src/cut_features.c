@@ -205,7 +205,7 @@ static bool cut_extent(const Layers *layers, const Shape *region, double *top, d
 static bool is_round_hole(const Shape *piece, const Shape *target, double tol, double *cx, double *cy, double *radius)
 {
     if (piece->count < 1 || !ring_fit_circle(&piece->items[0], tol, cx, cy, radius)) return false;
-    if (fabs(ring_area(&piece->items[0])) < 0.95 * 3.14159265358979323846 * *radius * *radius) return false;
+    if (fabs(ring_area(&piece->items[0])) < 0.95 * PI * *radius * *radius) return false;
     Shape filled, grown, rim, open;
     shape_fill_holes(piece, &filled);
     shape_offset(&filled, 2 * tol, &grown);
@@ -368,10 +368,7 @@ bool features_find(const Layers *layers, const Config *cfg, FeatureList *out, Er
             if (is_round_hole(&nw.f.region, &layers->items[layers->count - 1].keepout, tol, &cx, &cy, &radius)) {
                 nw.is_circle = true;
                 nw.f.cx = cx; nw.f.cy = cy; nw.f.diameter = 2 * radius;
-                Shape u;
-                shape_union(&holes, &nw.f.region, &u);
-                shape_free(&holes);
-                holes = u;
+                shape_union_into(&holes, &nw.f.region);
             }
             if (work.count == top_cap) {
                 top_cap = top_cap ? top_cap * 2 : 8;

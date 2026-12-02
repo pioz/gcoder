@@ -13,7 +13,8 @@ typedef struct {
     Config cfg; Models models; Layers layers; FeatureList features;
     Toolpath toolpath; StrBuf gcode; SegmentList segments;
     HeightMap stock_h, target_h, result_h;
-    IssueList issues;             /* model issues, then toolpath issues, then verification issues */
+    IssueList issues;             /* model issues, then toolpath issues (for a 3D stock, the thin differences
+                                     collapsed into one after them), then verification issues */
 } Job;
 
 /* Config -> models -> layers -> heightmaps (the target map checked against the target bodies'

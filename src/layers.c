@@ -9,14 +9,6 @@
 #define IGNORED_AREA 1e-3         /* mm2 of dropped difference worth a warning */
 #define SAME_PLACE 0.01           /* mm: ignored pieces of two layers this close are one */
 
-typedef struct { double *items; int count, cap; } DoubleList;
-
-static int cmp_double(const void *a, const void *b)
-{
-    double x = *(const double *)a, y = *(const double *)b;
-    return (x > y) - (x < y);
-}
-
 /* A face this close to vertical (as the Z part of its unit normal: about 0.6 degrees) is a wall:
    walls that end on a sloped face are tessellated a hair off vertical. */
 #define NZ_TARGET_WALL 1e-2
@@ -718,14 +710,6 @@ static void simplify_in_place(Shape *s)
     *s = t;
 }
 
-static void unite_into(Shape *acc, const Shape *more)
-{
-    Shape u;
-    shape_union(acc, more, &u);
-    shape_free(acc);
-    *acc = u;
-}
-
 /* The removal of each layer for a 3D stock, from the layers' `cut` and `keepout`.
    A 3D stock has material to cut only at some heights of a cut, so `cut` changes from layer to
    layer although the cut itself does not. What the tool must clear in a layer is every place with
@@ -737,7 +721,7 @@ static void unite_into(Shape *acc, const Shape *more)
 static bool removal_of_3d_stock(Layers *l, double r, Error *err)
 {
     Shape all = { 0 }, raw;
-    for (int i = 0; i < l->count; i++) unite_into(&all, &l->items[i].cut);
+    for (int i = 0; i < l->count; i++) shape_union_into(&all, &l->items[i].cut);
     /* every stock section is its layer's target and cut, but for films thinner than the tolerance */
     shape_union(&all, &l->items[l->count - 1].keepout, &l->stock_footprint);
     shape_difference(&all, &l->items[l->count - 1].keepout, &raw);
@@ -754,7 +738,7 @@ static bool removal_of_3d_stock(Layers *l, double r, Error *err)
     bool ok = true;
     for (int i = l->count - 1; ok && i >= 0; i--) {
         Layer *L = &l->items[i];
-        unite_into(&below, &L->cut);
+        shape_union_into(&below, &L->cut);
         shape_union(&below, &l->through, &L->removal);
         double x = 0, y = 0;
         Shape under, solid;

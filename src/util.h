@@ -31,6 +31,13 @@ typedef struct { char *data; size_t len, cap; } StrBuf;
 void sb_printf(StrBuf *sb, const char *fmt, ...);
 void sb_free(StrBuf *sb);
 
+#ifndef PI                        /* raylib defines its own, in the one file that includes it */
+#define PI 3.14159265358979323846
+#endif
+
+typedef struct { double *items; int count, cap; } DoubleList;
+int cmp_double(const void *a, const void *b);     /* for qsort: ascending */
+
 /* Appends v to a { T *items; int count, cap; } list; aborts on out of memory. */
 #define LIST_PUSH(list, v) \
     do { \
