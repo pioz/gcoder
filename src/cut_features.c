@@ -179,8 +179,11 @@ static bool reaches_outside(const Shape *region, const Shape *stock, double tol)
     return outer;
 }
 
-/* The Z range of the layers that hold material to cut inside the region; false when none does. */
-static bool cut_extent(const Layers *layers, const Shape *region, double *top, double *bottom)
+/* The Z range of the layers that hold material to cut inside the region; false when none does.
+   Material thinner than the tolerance does not count, as everywhere: where the region shares an edge
+   with the cut beside it, the two outlines agree only within a hair, and the sliver of the
+   neighbour's material that falls inside is not this region's to cut. */
+static bool cut_extent(const Layers *layers, const Shape *region, double tol, double *top, double *bottom)
 {
     double lo[2], hi[2];
     shape_bounds(region, lo, hi);
@@ -191,10 +194,12 @@ static bool cut_extent(const Layers *layers, const Shape *region, double *top, d
         double a[2], b[2];
         shape_bounds(&L->cut, a, b);
         if (a[0] > hi[0] || b[0] < lo[0] || a[1] > hi[1] || b[1] < lo[1]) continue;
-        Shape x;
+        Shape x, solid;
         shape_intersection(&L->cut, region, &x);
-        bool here = shape_area(&x) > 1e-6;
+        shape_open(&x, tol / 2, &solid);
+        bool here = shape_area(&solid) > 1e-6;
         shape_free(&x);
+        shape_free(&solid);
         if (!here) continue;
         if (!any) *top = L->z_top;
         *bottom = L->z_bottom;
@@ -358,7 +363,7 @@ static void through_features(const Layers *layers, double tol, WorkList *work, S
     for (int k = 0; k < pieces.count; k++) {
         Work nw;
         memset(&nw, 0, sizeof nw);
-        if (!cut_extent(layers, &pieces.items[k], &nw.f.z_top, &nw.f.z_bottom)) continue;
+        if (!cut_extent(layers, &pieces.items[k], tol, &nw.f.z_top, &nw.f.z_bottom)) continue;
         shape_copy(&pieces.items[k], &nw.f.region);
         shape_copy(&lowest->keepout, &nw.f.keepout);
         shape_copy(&layers->stock3d.footprint, &nw.f.material);
@@ -461,7 +466,7 @@ static bool finish_feature(const Layers *layers, const Config *cfg, Work *x, con
     if (solid && !x->is_through && !x->is_slope) {
         /* cleared from the top of the stock down; the material starts where it starts */
         double top, bottom;
-        if (cut_extent(layers, &f->region, &top, &bottom) && top < f->z_top) f->z_top = top;
+        if (cut_extent(layers, &f->region, tol, &top, &bottom) && top < f->z_top) f->z_top = top;
         /* The round holes are bored before any pocket: to a pocket they are empty space, and the
            tool centre may stand in them, as in a hole the stock already has. */
         shape_free(&f->material);

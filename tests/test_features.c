@@ -524,6 +524,67 @@ TEST(ignored_difference_cut_in_one_layer_only_keeps_its_warning)
     layers_free(&l);
 }
 
+/* A rectangle as a shape. */
+static Shape rect_shape(double x0, double y0, double x1, double y1)
+{
+    Shape s = { 0 };
+    Ring r = { malloc(8 * sizeof(double)), 4 };
+    if (!r.xy) abort();
+    const double xy[8] = { x0, y0, x1, y0, x1, y1, x0, y1 };
+    memcpy(r.xy, xy, sizeof xy);
+    LIST_PUSH(&s, r);
+    return s;
+}
+
+/* A 3D stock, layers made by hand: a step to cut in the upper layer (y 3..5) right beside a strip
+   that is cut all the way through (y 5..10), which has material in the lower layer only. The two
+   outlines disagree by half a micron, as outlines made in different ways do: that sliver of the
+   step inside the strip is not the strip's material, and the through cut starts at the lower layer. */
+TEST(sliver_of_the_cut_beside_does_not_raise_a_through_cut)
+{
+    Config cfg = make_cfg();
+    Layers l;
+    memset(&l, 0, sizeof l);
+    l.stock_is_3d = true;
+    l.stock_top = 6; l.stock_bottom = 0;
+    l.count = 2;
+    l.items = calloc(2, sizeof *l.items);
+    if (!l.items) abort();
+    Layer *up = &l.items[0], *low = &l.items[1];
+    up->z_top = 6; up->z_bottom = 3;
+    up->stock = rect_shape(0, 0, 20, 5);
+    up->target = rect_shape(0, 0, 20, 3);
+    up->cut = rect_shape(0, 3, 20, 5.0005);
+    up->keepout = rect_shape(0, 0, 20, 3);
+    up->removal = rect_shape(0, 3, 20, 10);
+    low->z_top = 3; low->z_bottom = 0;
+    low->stock = rect_shape(0, 0, 20, 10);
+    low->target = rect_shape(0, 0, 20, 5);
+    low->cut = rect_shape(0, 5, 20, 10);
+    low->keepout = rect_shape(0, 0, 20, 5);
+    low->removal = rect_shape(0, 5, 20, 10);
+    l.stock3d.through = rect_shape(0, 5, 20, 10);
+    l.stock3d.footprint = rect_shape(0, 0, 20, 10);
+
+    FeatureList f; Error err = { { 0 } };
+    bool ok = features_find(&l, &cfg, &f, &err);
+    if (!ok) fprintf(stderr, "%s\n", err.msg);
+    CHECK(ok);
+    if (ok) {
+        int through = 0;
+        for (int i = 0; i < f.count; i++) {
+            if (!f.items[i].through) continue;
+            through++;
+            CHECK(f.items[i].kind == FEAT_CONTOUR);
+            CHECK_NEAR(f.items[i].z_top, 3, 1e-9);            /* not 6, the top of the step beside it */
+            CHECK_NEAR(f.items[i].z_bottom, 0, 1e-9);
+        }
+        CHECK(through == 1);
+        features_free(&f);
+    }
+    layers_free(&l);
+}
+
 int main(void)
 {
     RUN(hole_of_tool_diameter_is_drill);
@@ -551,5 +612,6 @@ int main(void)
     RUN(rounded_corners_of_a_pocket_are_not_ignored_difference);
     RUN(ignored_differences_of_a_3d_stock_collapse_past_ten);
     RUN(ignored_difference_cut_in_one_layer_only_keeps_its_warning);
+    RUN(sliver_of_the_cut_beside_does_not_raise_a_through_cut);
     TEST_MAIN_END;
 }
