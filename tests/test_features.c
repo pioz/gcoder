@@ -369,6 +369,7 @@ TEST(each_ignored_piece_is_reported_once_at_its_own_place)
     CHECK(run_with_issues(shape_plate(60, 30, 3, h_stock, 2, 64), target, &cfg, &f, &is, &err));
     CHECK(f.count == 1);
     CHECK(ignored_warnings(&is) == 2);
+    CHECK(is.count == 2);
     if (is.count == 2) {
         CHECK_CONTAINS(is.items[0].message, "ignored near (15.000, 15.000) (");
         CHECK_CONTAINS(is.items[1].message, "ignored near (45.000, 15.000) (");
@@ -417,6 +418,128 @@ TEST(kind_names)
     CHECK(strcmp(feature_kind_name(FEAT_POCKET), "pocket") == 0);
 }
 
+/* Layers that hold nothing but ignored pieces: n groups of one piece each, copies of `piece` one
+   millimetre apart in X (the regions stay where they are). */
+static void ignored_only(const IgnoredPiece *piece, int n, bool is_3d, Layers *out)
+{
+    memset(out, 0, sizeof *out);
+    out->stock_is_3d = is_3d;
+    out->ignored = calloc((size_t)n, sizeof *out->ignored);
+    if (!out->ignored) abort();
+    for (int i = 0; i < n; i++) {
+        IgnoredPiece *ip = &out->ignored[i];
+        *ip = *piece;
+        shape_copy(&piece->region, &ip->region);
+        ip->group = i;
+        ip->x = piece->x + i;
+    }
+    out->ignored_count = out->ignored_groups = n;
+}
+
+/* A square pass of side 2 around (20, 15) at depth z: with a 2-mm tool it sweeps the film around a
+   3-mm hole there. */
+static Toolpath square_pass(double z)
+{
+    Toolpath tp = { 0 };
+    tp.safe_z = 10;
+    const double xy[5][2] = { { 19, 14 }, { 21, 14 }, { 21, 16 }, { 19, 16 }, { 19, 14 } };
+    Move rapid = { MOVE_RAPID, 19, 14, 10, 0, 0, 0, -1 };
+    Move plunge = { MOVE_FEED, 19, 14, z, 0, 0, 100, 0 };
+    LIST_PUSH(&tp, rapid);
+    LIST_PUSH(&tp, plunge);
+    for (int k = 1; k < 5; k++) {
+        Move mv = { MOVE_FEED, xy[k][0], xy[k][1], z, 0, 0, 300, 0 };
+        LIST_PUSH(&tp, mv);
+    }
+    return tp;
+}
+
+/* The film around a hole enlarged by less than the tolerance, through two layers. */
+static bool film_layers(const Config *cfg, Layers *l)
+{
+    Mesh stock = plate_with_hole(20, 15, 3.0), target = plate_with_hole(20, 15, 3.06);
+    add_rect_hole(&target, 40, 10, 50, 16, 2, 3);                 /* a pocket: two layers */
+    MeshList s = { &stock, 1, 1 }, t = { &target, 1, 1 };
+    Error err = { { 0 } };
+    bool ok = layers_build(&s, &t, cfg, l, NULL, &err);
+    CHECK(ok);
+    CHECK(ok && l->ignored_count == 2);
+    mesh_free(&stock); mesh_free(&target);
+    if (ok && l->ignored_count != 2) { layers_free(l); ok = false; }
+    return ok;
+}
+
+/* A 3D stock is not checked against the moves; up to ten warnings go where the model's issues are,
+   more become one warning at the end. A 2.5D stock always gets one warning each. */
+TEST(ignored_differences_of_a_3d_stock_collapse_past_ten)
+{
+    Config cfg = make_cfg();
+    Layers l;
+    if (!film_layers(&cfg, &l)) return;
+    Toolpath tp = square_pass(l.ignored[1].z_bottom);             /* sweeps the film in both layers */
+    Layers ten, eleven, flat;
+    ignored_only(&l.ignored[0], 10, true, &ten);
+    ignored_only(&l.ignored[0], 11, true, &eleven);
+    ignored_only(&l.ignored[0], 11, false, &flat);
+
+    IssueList is = { 0 };
+    issue_add(&is, SEV_WARNING, "first", NULL, "first");
+    issue_add(&is, SEV_ERROR, "last", NULL, "last");
+    toolpath_report_ignored(&ten, &tp, &cfg, &is, 1);
+    CHECK(is.count == 12);
+    CHECK(ignored_warnings(&is) == 10);
+    if (is.count == 12) {
+        CHECK(strcmp(is.items[0].code, "first") == 0);
+        CHECK_CONTAINS(is.items[1].message, "difference thinner than 0.05 mm ignored near (20.000, 15.000) (");
+        CHECK_CONTAINS(is.items[10].message, "ignored near (29.000, 15.000) (");
+        CHECK(strcmp(is.items[11].code, "last") == 0);
+    }
+    issues_free(&is);
+
+    issue_add(&is, SEV_WARNING, "first", NULL, "first");
+    issue_add(&is, SEV_ERROR, "last", NULL, "last");
+    toolpath_report_ignored(&eleven, &tp, &cfg, &is, 1);
+    CHECK(is.count == 3);
+    if (is.count == 3) {
+        CHECK(strcmp(is.items[1].code, "last") == 0);             /* appended, wherever `at` points */
+        CHECK(strcmp(is.items[2].code, ISSUE_IGNORED_DIFFERENCE) == 0);
+        CHECK(is.items[2].severity == SEV_WARNING);
+        CHECK_CONTAINS(is.items[2].message,
+                       "11 differences thinner than the tolerance ignored (the first near (20.000, 15.000))");
+        CHECK(is.items[2].has_location);
+        CHECK_NEAR(is.items[2].x, 20, 1e-3);
+        CHECK_NEAR(is.items[2].y, 15, 1e-3);
+    }
+    issues_free(&is);
+
+    toolpath_report_ignored(&flat, NULL, &cfg, &is, 0);
+    CHECK(is.count == 11);
+    CHECK(ignored_warnings(&is) == 11);
+    issues_free(&is);
+
+    free(tp.items);
+    layers_free(&ten); layers_free(&eleven); layers_free(&flat); layers_free(&l);
+}
+
+/* A piece that runs through two layers is dropped only when the cuts take it in both. */
+TEST(ignored_difference_cut_in_one_layer_only_keeps_its_warning)
+{
+    Config cfg = make_cfg();
+    Layers l;
+    if (!film_layers(&cfg, &l)) return;
+    Toolpath shallow = square_pass(l.ignored[0].z_bottom), deep = square_pass(l.ignored[1].z_bottom);
+    IssueList is = { 0 };
+    toolpath_report_ignored(&l, &shallow, &cfg, &is, 0);
+    CHECK(is.count == 1);
+    CHECK(ignored_warnings(&is) == 1);
+    issues_free(&is);
+    toolpath_report_ignored(&l, &deep, &cfg, &is, 0);
+    CHECK(is.count == 0);
+    issues_free(&is);
+    free(shallow.items); free(deep.items);
+    layers_free(&l);
+}
+
 int main(void)
 {
     RUN(hole_of_tool_diameter_is_drill);
@@ -442,5 +565,7 @@ int main(void)
     RUN(tessellation_noise_is_no_feature);
     RUN(each_ignored_piece_is_reported_once_at_its_own_place);
     RUN(rounded_corners_of_a_pocket_are_not_ignored_difference);
+    RUN(ignored_differences_of_a_3d_stock_collapse_past_ten);
+    RUN(ignored_difference_cut_in_one_layer_only_keeps_its_warning);
     TEST_MAIN_END;
 }

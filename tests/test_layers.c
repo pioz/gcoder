@@ -478,6 +478,34 @@ TEST(target_within_tolerance_of_the_stock_is_accepted)
     layers_free(&l); mesh_free(&stock); mesh_free(&target);
 }
 
+/* Two notches of 0.03 x 0.03 mm, each too small to be worth a warning, far apart: recorded as one
+   piece at their common centre, and as one group through both layers. */
+TEST(small_ignored_pieces_are_recorded_together)
+{
+    Config cfg = make_cfg();
+    Mesh stock = plate(), target = plate();
+    add_rect_hole(&target, 10, 10, 10.03, 10.03, 0, 3);
+    add_rect_hole(&target, 50, 20, 50.03, 20.03, 0, 3);
+    add_rect_hole(&target, 25, 10, 35, 16, 2, 3);                 /* a pocket: two layers */
+    MeshList s = { &stock, 1, 1 }, t = { &target, 1, 1 };
+    Layers l; Error err = { { 0 } };
+    bool ok = layers_build(&s, &t, &cfg, &l, NULL, &err);
+    if (!ok) fprintf(stderr, "%s\n", err.msg);
+    CHECK(ok);
+    if (ok) {
+        CHECK(l.ignored_groups == 1);
+        CHECK(l.ignored_count == 2);
+        for (int i = 0; i < l.ignored_count && i < 2; i++) {
+            CHECK(l.ignored[i].group == 0);
+            CHECK_NEAR(l.ignored[i].x, 30.015, 1e-3);
+            CHECK_NEAR(l.ignored[i].y, 15.015, 1e-3);
+            CHECK_NEAR(l.ignored[i].area, 0.0018, 2e-4);
+        }
+        layers_free(&l);
+    }
+    mesh_free(&stock); mesh_free(&target);
+}
+
 int main(void)
 {
     RUN(new_hole_gives_one_layer_one_region);
@@ -507,5 +535,6 @@ int main(void)
     RUN(target_off_the_stock_bottom_is_error);
     RUN(target_lower_than_stock_top_is_facing);
     RUN(target_within_tolerance_of_the_stock_is_accepted);
+    RUN(small_ignored_pieces_are_recorded_together);
     TEST_MAIN_END;
 }

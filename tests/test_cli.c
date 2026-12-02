@@ -84,8 +84,18 @@ static Mesh named_plate(const char *name, double x0, double x1, double w, double
     return m;
 }
 
-static char made_dirs[64][TEST_DIR_MAX];
+static char made_dirs[128][TEST_DIR_MAX];
 static int made_count = 0;
+
+/* Remembers a temporary directory for cleanup_dirs. */
+static void remember_dir(const char *dir)
+{
+    if (made_count >= (int)(sizeof made_dirs / sizeof made_dirs[0])) {
+        fprintf(stderr, "too many test directories\n");
+        exit(2);
+    }
+    snprintf(made_dirs[made_count++], sizeof made_dirs[0], "%s", dir);
+}
 
 /* Removes every temporary directory make_dir created (they hold plain files only). */
 static void cleanup_dirs(void)
@@ -110,7 +120,7 @@ static Dir make_dir(const char *extra_models, const char *tool)
 {
     Dir d;
     test_tmpdir(d.dir, "gcoder_cli");
-    snprintf(made_dirs[made_count++], sizeof made_dirs[0], "%s", d.dir);
+    remember_dir(d.dir);
     snprintf(d.conf, sizeof d.conf, "%s/conf.yml", d.dir);
     snprintf(d.nc, sizeof d.nc, "%s/conf.nc", d.dir);
     FILE *f = fopen(d.conf, "w");
@@ -142,7 +152,7 @@ static Result run(char **argv, int argc)
     static char dir[TEST_DIR_MAX];           /* holds the two capture files, reused by every run */
     if (!dir[0]) {
         test_tmpdir(dir, "gcoder_cli_out");
-        snprintf(made_dirs[made_count++], sizeof made_dirs[0], "%s", dir);
+        remember_dir(dir);
     }
     char po[TEST_DIR_MAX + 16], pe[TEST_DIR_MAX + 16];
     snprintf(po, sizeof po, "%s/out.txt", dir);
@@ -807,6 +817,53 @@ TEST(stock_over_48_million_cells_is_refused)
     result_free(&r);
 }
 
+static int count_of(const char *text, const char *what)
+{
+    int n = 0;
+    for (const char *q = strstr(text, what); q; q = strstr(q + 1, what)) n++;
+    return n;
+}
+
+/* A job that fails after the models were read still says, once, which differences it ignored. */
+TEST(thin_difference_is_reported_once_when_the_job_fails)
+{
+    Dir d = make_dir("", "5");
+    double h_stock[1][3] = { { 20, 15, 3.0 } };
+    double h_target[2][3] = { { 20, 15, 3.06 }, { 40, 15, 2.0 } };      /* a hole the 5-mm tool cannot make */
+    write_stl(&d, "stock", shape_plate(60, 30, 3, h_stock, 1, 64));
+    write_stl(&d, "target", shape_plate(60, 30, 3, h_target, 2, 64));
+    char *argv[] = { "gcoder", d.conf };
+    Result r = run(argv, 2);
+    CHECK(r.code == 1);
+    CHECK_CONTAINS(r.err, "error: ");
+    CHECK(count_of(r.out, "warning: difference thinner than 0.05 mm ignored near (20.000, 15.000)") == 1);
+    CHECK(count_of(r.out, "thinner than") == 1);
+    CHECK(!exists(d.nc));
+    result_free(&r);
+}
+
+/* In a rejected job the ignored difference comes with the model's warnings: before the errors of the
+   cuts, and once. */
+TEST(thin_difference_comes_before_the_errors_of_the_cuts)
+{
+    Dir d = make_dir(", fixtures: [clamp.stl]", "2");
+    double h_stock[1][3] = { { 50, 15, 3.0 } }, h_target[1][3] = { { 50, 15, 3.06 } };
+    Mesh target = shape_plate(60, 30, 3, h_target, 1, 64);
+    add_rect_hole(&target, 20, 10, 40, 20, 0, 3);
+    write_stl(&d, "stock", shape_plate(60, 30, 3, h_stock, 1, 64));
+    write_stl(&d, "target", target);
+    write_stl(&d, "clamp", box("clamp", 28, 12, -1, 32, 18, 6));
+    char *argv[] = { "gcoder", d.conf };
+    Result r = run(argv, 2);
+    CHECK(r.code == 1);
+    CHECK(count_of(r.out, "thinner than") == 1);
+    const char *w = strstr(r.out, "warning: difference thinner than 0.05 mm ignored near (50.000, 15.000)");
+    const char *e = strstr(r.out, "error: ");
+    CHECK(w != NULL && e != NULL && w < e);
+    CHECK(!exists(d.nc));
+    result_free(&r);
+}
+
 int main(void)
 {
     RUN(writes_gcode_and_summary);
@@ -843,6 +900,8 @@ int main(void)
     RUN(open_target_is_named);
     RUN(no_negative_zero_in_summary_or_gcode);
     RUN(stock_over_48_million_cells_is_refused);
+    RUN(thin_difference_is_reported_once_when_the_job_fails);
+    RUN(thin_difference_comes_before_the_errors_of_the_cuts);
     cleanup_dirs();
     TEST_MAIN_END;
 }
