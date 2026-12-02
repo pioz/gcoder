@@ -33,11 +33,16 @@ bool toolpath_build(const Layers *layers, const FeatureList *ordered, const Mesh
                     const Config *cfg, Toolpath *out, IssueList *issues, Error *err);
 void toolpath_free(Toolpath *tp);
 
-/* Removes the "ignored_difference" warnings of layers->ignored whose material the cutter takes
-   anyway: every piece of the warning lies within tool radius + tolerance / 2 of feed moves that run
-   at or below the bottom of the piece's layer. Such a piece is a thin film beside a real cut, not a
-   change that went uncut. Call once, after toolpath_build; the indices in layers->ignored are
-   stale afterwards. */
-void toolpath_drop_cut_differences(const Layers *layers, const Toolpath *tp, const Config *cfg, IssueList *issues);
+/* Reports the differences too thin to cut (layers->ignored): one ISSUE_IGNORED_DIFFERENCE warning per
+   group, inserted into `issues` at index `at` (where the warnings about the model go).
+   A group is left out when the cutter takes its material anyway: every piece of it lies within tool
+   radius + tolerance / 2 of feed moves that run at or below the bottom of the piece's layer. Such a
+   piece is a thin film beside a real cut, not a change that went uncut. With tp NULL (nothing was
+   planned) every group is reported.
+   A 3D stock is different: two meshes of one curved face seldom share a tessellation, so it has
+   hundreds of such films. They are not checked against the moves, and past MAX_IGNORED_WARNINGS they
+   become a single warning, appended at the end and placed at the first of them. */
+#define MAX_IGNORED_WARNINGS 10
+void toolpath_report_ignored(const Layers *layers, const Toolpath *tp, const Config *cfg, IssueList *issues, int at);
 
 #endif

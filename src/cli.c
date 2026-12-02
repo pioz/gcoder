@@ -214,7 +214,7 @@ int cli_main(int argc, char **argv, FILE *out, FILE *errout, ViewerFn viewer)
         remove_output(job.cfg.output);
         bool ignored = false;
         for (int i = 0; i < job.issues.count; i++)
-            if (strcmp(job.issues.items[i].code, "ignored_difference") == 0) ignored = true;
+            if (strcmp(job.issues.items[i].code, ISSUE_IGNORED_DIFFERENCE) == 0) ignored = true;
         fputs(ignored ? "Nothing to cut: every difference between stock and target is thinner than cut.tolerance.\n"
                       : "Nothing to cut: target matches stock.\n", out);
         print_issues(out, &job, SEV_WARNING);

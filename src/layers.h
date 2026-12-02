@@ -33,16 +33,18 @@ bool surface_height_at(const SlopeSurface *s, double x, double y, double *z);
    clear of the surface. */
 double surface_tool_height(const SlopeSurface *s, double cx, double cy, double r);
 
-/* A difference between stock and target too thin to be cut as a feature, with the warning it got. */
+/* A difference between stock and target too thin to be cut as a feature. Pieces at the same place
+   in several layers are one group: they get one warning (see toolpath_report_ignored). */
 typedef struct {
     Shape region;
     double z_bottom;              /* bottom of its layer */
-    int issue;                    /* index of its "ignored_difference" warning in the issue list */
+    int group;                    /* 0 .. Layers.ignored_groups - 1, in the order the groups were found */
+    double x, y, area;            /* centroid and area of the piece */
 } IgnoredPiece;
 typedef struct {
     Layer *items; int count;      /* top to bottom */
     double stock_top, stock_bottom;
-    IgnoredPiece *ignored; int ignored_count;   /* empty when layers_build got no issue list */
+    IgnoredPiece *ignored; int ignored_count, ignored_groups;
     SlopeSurface *surfaces; int surface_count;       /* the target's sloped faces */
     /* A stock with sloped faces: a 3D body, such as a moulded part to be trimmed. Its sections change
        with Z, so material to cut is not found at every height of a cut. Each layer's `removal` is
@@ -69,9 +71,9 @@ typedef struct {
    not closed, target material above, below or
    outside the stock (Z compared within tolerance), a target that does not reach the stock bottom, an
    undercut (a layer wider than the one below it) in either role. Differences thinner than
-   tolerance are noise; each separate piece of more than 1e-3 mm2 dropped that way adds an
-   "ignored_difference" warning to issues (may be NULL) and is kept in out->ignored, one warning for
-   the pieces that share a place in several layers. On failure *out is empty. */
+   tolerance are noise; each separate piece of more than 1e-3 mm2 dropped that way is kept in
+   out->ignored, grouped with the pieces that share its place in other layers. `issues` (may be NULL)
+   gets the warnings that are about the model alone. On failure *out is empty. */
 bool layers_build(const MeshList *stock, const MeshList *target, const Config *cfg, Layers *out,
                   IssueList *issues, Error *err);
 void layers_free(Layers *l);

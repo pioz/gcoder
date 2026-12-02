@@ -1,6 +1,7 @@
 #include "test.h"
 #include "cut_features.h"
 #include "layers.h"
+#include "toolpath.h"
 #include "shapes.h"
 
 #include <stdlib.h>
@@ -280,6 +281,7 @@ static bool run_with_issues(Mesh stock, Mesh target, const Config *cfg, FeatureL
     memset(f, 0, sizeof *f);
     bool ok = layers_build(&s, &t, cfg, &l, issues, err);
     if (ok) {
+        toolpath_report_ignored(&l, NULL, cfg, issues, 0);
         ok = features_find(&l, cfg, f, err);
         layers_free(&l);
     }
@@ -291,7 +293,7 @@ static int ignored_warnings(const IssueList *l)
 {
     int n = 0;
     for (int i = 0; i < l->count; i++)
-        if (strcmp(l->items[i].code, "ignored_difference") == 0 && l->items[i].severity == SEV_WARNING) n++;
+        if (strcmp(l->items[i].code, ISSUE_IGNORED_DIFFERENCE) == 0 && l->items[i].severity == SEV_WARNING) n++;
     return n;
 }
 
@@ -319,6 +321,39 @@ TEST(hole_enlarged_by_006_is_ignored_with_warning)
         CHECK(is.items[0].has_location);
     }
     features_free(&f); issues_free(&is);
+}
+
+/* The warnings go where the caller says, between the issues that were there, and the layers keep what
+   they are about: one group for the film, with one piece per layer it runs through. */
+TEST(ignored_difference_is_recorded_once_and_reported_in_place)
+{
+    Config cfg = make_cfg();
+    Mesh stock = plate_with_hole(20, 15, 3.0), target = plate_with_hole(20, 15, 3.06);
+    add_rect_hole(&target, 40, 10, 50, 16, 2, 3);                 /* a pocket: two layers */
+    MeshList s = { &stock, 1, 1 }, t = { &target, 1, 1 };
+    Layers l; Error err = { { 0 } };
+    CHECK(layers_build(&s, &t, &cfg, &l, NULL, &err));
+    CHECK(l.ignored_groups == 1);
+    CHECK(l.ignored_count == 2);
+    if (l.ignored_count == 2) {
+        CHECK(l.ignored[0].group == 0 && l.ignored[1].group == 0);
+        CHECK(l.ignored[0].z_bottom > l.ignored[1].z_bottom);
+        CHECK_NEAR(l.ignored[0].x, 20, 1e-3); CHECK_NEAR(l.ignored[0].y, 15, 1e-3);
+    }
+    IssueList is = { 0 };
+    issue_add(&is, SEV_WARNING, "first", NULL, "first");
+    issue_add(&is, SEV_ERROR, "last", NULL, "last");
+    toolpath_report_ignored(&l, NULL, &cfg, &is, 1);
+    CHECK(is.count == 3);
+    if (is.count == 3) {
+        CHECK(strcmp(is.items[0].code, "first") == 0);
+        CHECK(strcmp(is.items[1].code, ISSUE_IGNORED_DIFFERENCE) == 0);
+        CHECK(strcmp(is.items[2].code, "last") == 0);
+    }
+    toolpath_report_ignored(&l, NULL, &cfg, &is, 99);             /* past the end: appended */
+    CHECK(is.count == 4 && strcmp(is.items[3].code, ISSUE_IGNORED_DIFFERENCE) == 0);
+    issues_free(&is);
+    layers_free(&l); mesh_free(&stock); mesh_free(&target);
 }
 
 /* Two separate slivers, each through two layers: one warning each, at its own place, not one at
@@ -402,6 +437,7 @@ int main(void)
     RUN(kind_names);
     RUN(hole_enlarged_by_012_is_bore);
     RUN(hole_enlarged_by_006_is_ignored_with_warning);
+    RUN(ignored_difference_is_recorded_once_and_reported_in_place);
     RUN(edge_trim_of_008_is_contour);
     RUN(tessellation_noise_is_no_feature);
     RUN(each_ignored_piece_is_reported_once_at_its_own_place);

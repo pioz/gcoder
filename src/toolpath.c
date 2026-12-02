@@ -1373,17 +1373,22 @@ static void deep_segments(const Toolpath *tp, double z, const double lo[2], cons
     }
 }
 
-void toolpath_drop_cut_differences(const Layers *layers, const Toolpath *tp, const Config *cfg, IssueList *issues)
+void toolpath_report_ignored(const Layers *layers, const Toolpath *tp, const Config *cfg, IssueList *issues, int at)
 {
-    if (layers->ignored_count == 0) return;
-    bool *keep = calloc((size_t)issues->count, sizeof *keep), *named = calloc((size_t)issues->count, sizeof *named);
-    if (!keep || !named) abort();
+    int groups = layers->ignored_groups;
+    if (groups == 0) return;
+    /* per group: its first piece (the one the warning names), and whether any piece went uncut */
+    int *first = malloc((size_t)groups * sizeof *first);
+    bool *keep = calloc((size_t)groups, sizeof *keep);
+    if (!first || !keep) abort();
+    for (int g = 0; g < groups; g++) first[g] = -1;
+    bool check = tp != NULL && !layers->stock_is_3d;
     double reach = tool_radius(cfg) + cfg->tolerance / 2;
     for (int p = 0; p < layers->ignored_count; p++) {
         const IgnoredPiece *ip = &layers->ignored[p];
-        if (ip->issue < 0 || ip->issue >= issues->count) continue;
-        named[ip->issue] = true;
-        if (keep[ip->issue]) continue;
+        if (first[ip->group] < 0) first[ip->group] = p;
+        if (!check) { keep[ip->group] = true; continue; }
+        if (keep[ip->group]) continue;
         double lo[2], hi[2];
         shape_bounds(&ip->region, lo, hi);
         SegList segs = { 0 };
@@ -1391,13 +1396,33 @@ void toolpath_drop_cut_differences(const Layers *layers, const Toolpath *tp, con
         Shape swept, left;
         shape_from_swept_segments(&segs, reach, &swept);
         shape_difference(&ip->region, &swept, &left);
-        if (shape_area(&left) > IGNORED_LEFT) keep[ip->issue] = true;
+        if (shape_area(&left) > IGNORED_LEFT) keep[ip->group] = true;
         shape_free(&swept); shape_free(&left);
         seglist_free(&segs);
     }
-    int n = 0;
-    for (int i = 0; i < issues->count; i++)
-        if (!named[i] || keep[i]) issues->items[n++] = issues->items[i];
-    issues->count = n;
-    free(keep); free(named);
+    IssueList found = { 0 };
+    for (int g = 0; g < groups; g++) {
+        if (!keep[g] || first[g] < 0) continue;
+        const IgnoredPiece *ip = &layers->ignored[first[g]];
+        double c[2] = { ip->x, ip->y };
+        issue_add(&found, SEV_WARNING, ISSUE_IGNORED_DIFFERENCE, c,
+                  "difference thinner than %g mm ignored near (%.3f, %.3f) (%.3g mm2)", cfg->tolerance,
+                  print_mm(c[0]), print_mm(c[1]), ip->area);
+    }
+    free(first);
+    free(keep);
+    if (layers->stock_is_3d && found.count > MAX_IGNORED_WARNINGS) {
+        const Issue *head = &found.items[0];
+        double c[2] = { head->x, head->y };
+        issue_add(issues, SEV_WARNING, ISSUE_IGNORED_DIFFERENCE, c,
+                  "%d differences thinner than the tolerance ignored (the first near (%.3f, %.3f))", found.count,
+                  head->x, head->y);
+    } else if (found.count) {
+        if (at < 0 || at > issues->count) at = issues->count;
+        int tail = issues->count - at;
+        for (int i = 0; i < found.count; i++) LIST_PUSH(issues, found.items[i]);       /* room for them */
+        memmove(&issues->items[at + found.count], &issues->items[at], (size_t)tail * sizeof *issues->items);
+        memcpy(&issues->items[at], found.items, (size_t)found.count * sizeof *issues->items);
+    }
+    issues_free(&found);
 }

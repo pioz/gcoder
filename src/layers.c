@@ -613,13 +613,11 @@ static bool difference_is_empty(const Shape *a, const Shape *b, double r, double
     return empty;
 }
 
-/* Warns when opening `raw` into `kept` dropped real area: the part of raw farther than r from kept
-   (the corners that opening rounds stay within r of kept and are not counted). One warning per
-   separate piece, at that piece's own position; a piece already reported at the same place by
-   another layer is not repeated. Pieces too small to report one by one are reported together when
-   they add up; films thinner than the finishing precision are not counted at all. */
-static void report_ignored(const Shape *raw, const Shape *kept, double r, double tol, double z_bottom,
-                           Layers *layers, IssueList *issues)
+/* Records what opening `raw` into `kept` dropped for real: the part of raw farther than r from kept
+   (the corners that opening rounds stay within r of kept and are not counted). One piece per separate
+   bit; a piece at the place of one already recorded by another layer joins its group. Pieces too small
+   to stand alone are recorded together when they add up. */
+static void record_ignored(const Shape *raw, const Shape *kept, double r, double z_bottom, Layers *layers)
 {
     Shape grown, all, lost;
     shape_offset(kept, r, &grown);
@@ -630,7 +628,7 @@ static void report_ignored(const Shape *raw, const Shape *kept, double r, double
     if (shape_area(&lost) > IGNORED_AREA) {
         ShapeList pieces = { 0 };
         shape_split(&lost, &pieces);
-        /* pieces.count stands for the pieces too small to report alone, taken together */
+        /* pieces.count stands for the pieces too small to record alone, taken together */
         Shape small = { 0 };
         double small_area = 0, small_c[2] = { 0, 0 };
         for (int p = 0; p <= pieces.count; p++) {
@@ -653,25 +651,25 @@ static void report_ignored(const Shape *raw, const Shape *kept, double r, double
                 area = small_area;
                 c[0] = small_c[0] / small_area; c[1] = small_c[1] / small_area;
             }
-            int issue = -1;
-            for (int i = 0; i < issues->count && issue < 0; i++) {
-                const Issue *o = &issues->items[i];
-                if (strcmp(o->code, "ignored_difference") == 0 && o->has_location
-                    && hypot(o->x - c[0], o->y - c[1]) < SAME_PLACE)
-                    issue = i;
+            /* the group is where its first piece is */
+            int group = -1;
+            bool *seen = calloc((size_t)layers->ignored_groups + 1, sizeof *seen);
+            if (!seen) abort();
+            for (int i = 0; i < layers->ignored_count && group < 0; i++) {
+                const IgnoredPiece *o = &layers->ignored[i];
+                if (seen[o->group]) continue;
+                seen[o->group] = true;
+                if (hypot(o->x - c[0], o->y - c[1]) < SAME_PLACE) group = o->group;
             }
-            if (issue < 0) {
-                issue = issues->count;
-                issue_add(issues, SEV_WARNING, "ignored_difference", c,
-                          "difference thinner than %g mm ignored near (%.3f, %.3f) (%.3g mm2)", tol,
-                          print_mm(c[0]), print_mm(c[1]), area);
-            }
+            free(seen);
+            if (group < 0) group = layers->ignored_groups++;
             layers->ignored = realloc(layers->ignored, (size_t)(layers->ignored_count + 1) * sizeof *layers->ignored);
             if (!layers->ignored) abort();
             IgnoredPiece *ip = &layers->ignored[layers->ignored_count++];
             shape_copy(piece, &ip->region);
             ip->z_bottom = z_bottom;
-            ip->issue = issue;
+            ip->group = group;
+            ip->x = c[0]; ip->y = c[1]; ip->area = area;
         }
         shape_free(&small);
         shapelist_free(&pieces);
@@ -870,7 +868,7 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
         Shape d;
         shape_difference(&L->stock, &L->target, &d);
         shape_open(&d, r, &L->cut);
-        if (issues) report_ignored(&d, &L->cut, r, tol, L->z_bottom, out, issues);
+        record_ignored(&d, &L->cut, r, L->z_bottom, out);
         shape_free(&d);
         if (i == 0) shape_copy(&L->target, &L->keepout);
         else shape_union(&out->items[i - 1].keepout, &L->target, &L->keepout);

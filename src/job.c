@@ -54,30 +54,6 @@ static bool check_target_map(const Job *job, Error *err)
     return true;
 }
 
-#define MAX_IGNORED_WARNINGS 10   /* more "ignored_difference" warnings than this collapse into one */
-
-/* Two meshes of the same curved face seldom share a tessellation, and a 3D stock has many such faces:
-   hundreds of films thinner than the tolerance. Past MAX_IGNORED_WARNINGS they become one warning,
-   placed at the first. (A 2.5D stock keeps one warning per place.) */
-static void collapse_ignored(IssueList *issues)
-{
-    int count = 0, first = -1;
-    for (int i = 0; i < issues->count; i++)
-        if (strcmp(issues->items[i].code, "ignored_difference") == 0) {
-            if (first < 0) first = i;
-            count++;
-        }
-    if (count <= MAX_IGNORED_WARNINGS) return;
-    Issue keep = issues->items[first];
-    int w = 0;
-    for (int i = 0; i < issues->count; i++)
-        if (strcmp(issues->items[i].code, "ignored_difference") != 0) issues->items[w++] = issues->items[i];
-    issues->count = w;
-    double at[2] = { keep.x, keep.y };
-    issue_add(issues, SEV_WARNING, "ignored_difference", keep.has_location ? at : NULL,
-              "%d differences thinner than the tolerance ignored (the first near (%.3f, %.3f))", count, keep.x, keep.y);
-}
-
 bool job_run(const char *config_path, Job *job, Error *err)
 {
     memset(job, 0, sizeof *job);
@@ -86,15 +62,18 @@ bool job_run(const char *config_path, Job *job, Error *err)
         return false;
     }
     const Config *cfg = &job->cfg;
-    if (!models_load(cfg, &job->models, &job->issues, err)
-        || !layers_build(&job->models.stock, &job->models.target, cfg, &job->layers, &job->issues, err)
+    int model_issues = 0;          /* where the warnings about the model end: the thin differences go there */
+    bool reported = false;
+    if (!models_load(cfg, &job->models, &job->issues, err)) goto failed;
+    model_issues = job->issues.count;
+    if (!layers_build(&job->models.stock, &job->models.target, cfg, &job->layers, &job->issues, err)
         || !check_grid_size(job, err))
         goto failed;
     heightmap_from_layers(&job->layers, false, tool_radius(cfg), &job->stock_h);
     heightmap_from_layers(&job->layers, true, tool_radius(cfg), &job->target_h);
     if (!check_target_map(job, err) || !features_find(&job->layers, cfg, &job->features, err)) goto failed;
     if (job->features.count == 0) {
-        if (job->layers.stock_is_3d) collapse_ignored(&job->issues);
+        toolpath_report_ignored(&job->layers, NULL, cfg, &job->issues, model_issues);
         return true;
     }
 
@@ -103,10 +82,8 @@ bool job_run(const char *config_path, Job *job, Error *err)
     if (!toolpath_build(&job->layers, &job->features, &job->models.fixtures,
                         cfg, &job->toolpath, &job->issues, err))
         goto failed;
-    /* With a 3D stock the films between two tessellations of a face are too many to check against
-       the moves one by one; they are only counted. */
-    if (!job->layers.stock_is_3d) toolpath_drop_cut_differences(&job->layers, &job->toolpath, cfg, &job->issues);
-    else collapse_ignored(&job->issues);
+    toolpath_report_ignored(&job->layers, &job->toolpath, cfg, &job->issues, model_issues);
+    reported = true;
     gcode_write(&job->toolpath, &job->features, cfg, &job->gcode);
     if (!gcode_parse(job->gcode.data, cfg->rapid_rate, &job->segments, err)) goto failed;
 
@@ -117,7 +94,7 @@ bool job_run(const char *config_path, Job *job, Error *err)
 failed:
     {
         /* the config and the warnings gathered so far outlive the failure */
-        if (job->layers.stock_is_3d) collapse_ignored(&job->issues);
+        if (!reported) toolpath_report_ignored(&job->layers, NULL, cfg, &job->issues, model_issues);
         Config keep = job->cfg;
         IssueList issues = job->issues;
         memset(&job->issues, 0, sizeof job->issues);

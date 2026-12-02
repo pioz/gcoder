@@ -31,6 +31,8 @@ typedef struct { char *data; size_t len, cap; } StrBuf;
 void sb_printf(StrBuf *sb, const char *fmt, ...);
 void sb_free(StrBuf *sb);
 
+#define ISSUE_IGNORED_DIFFERENCE "ignored_difference"   /* the code of the warning toolpath_report_ignored adds */
+
 #ifndef PI                        /* raylib defines its own, in the one file that includes it */
 #define PI 3.14159265358979323846
 #endif
