@@ -6,7 +6,8 @@
 #include "heightmap.h"
 
 /* Material removal on height maps (heightmap.h): replays parsed gcode segments on the stock's map
-   and compares the result with the target's. It knows nothing of how the moves were planned. */
+   and compares the result with the target's. It uses nothing of how the moves were planned: only the
+   segments, the two maps and the config. */
 
 /* Lowers cells within tool_radius of the first `fraction` (0..1) of the segment to the tool tip Z,
    interpolated along the segment. Tip below stock_bottom (or exactly at it) writes `floor`. With

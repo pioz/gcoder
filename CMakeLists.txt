@@ -100,6 +100,7 @@ gcoder_test(test_layers)
 gcoder_test(test_features)
 gcoder_test(test_toolpath)
 gcoder_test(test_gcode)
+gcoder_test(test_heightmap)
 gcoder_test(test_simulate)
 gcoder_test(test_player)
 

@@ -8,7 +8,7 @@
 
 /* ---- grid ---- */
 
-double sim_cell(double tool_diameter)
+double heightmap_cell(double tool_diameter)
 {
     return fmin(0.05, fmax(0.02, tool_diameter / 40));
 }
@@ -18,9 +18,9 @@ static void heightmap_alloc(HeightMap *h, const Grid *g, float floor_z)
     h->grid = *g;
     h->floor = floor_z;
     h->voids = NULL;
-    h->h = malloc(cell_count(g) * sizeof *h->h);
+    h->h = malloc(grid_cell_count(g) * sizeof *h->h);
     if (!h->h) abort();
-    for (size_t i = 0; i < cell_count(g); i++) h->h[i] = floor_z;
+    for (size_t i = 0; i < grid_cell_count(g); i++) h->h[i] = floor_z;
 }
 
 void heightmap_copy(const HeightMap *src, HeightMap *dst)
@@ -29,9 +29,9 @@ void heightmap_copy(const HeightMap *src, HeightMap *dst)
     dst->floor = src->floor;
     dst->voids = src->voids;
     if (dst->voids) dst->voids->refs++;
-    dst->h = malloc(cell_count(&src->grid) * sizeof *dst->h);
+    dst->h = malloc(grid_cell_count(&src->grid) * sizeof *dst->h);
     if (!dst->h) abort();
-    memcpy(dst->h, src->h, cell_count(&src->grid) * sizeof *dst->h);
+    memcpy(dst->h, src->h, grid_cell_count(&src->grid) * sizeof *dst->h);
 }
 
 void heightmap_free(HeightMap *h)
@@ -67,11 +67,11 @@ static void fill_shape(HeightMap *h, const Shape *s, float z)
                 const double *a = &ring->xy[2 * i], *b = &ring->xy[2 * ((i + 1) % ring->n)];
                 double ylo = fmin(a[1], b[1]), yhi = fmax(a[1], b[1]);
                 if (!(yhi > ylo)) continue;
-                int iy0 = first_centre_at_or_after(g->y0, g->cell, ylo) - 1, iy1 = last_centre_at_or_before(g->y0, g->cell, yhi) + 1;
+                int iy0 = grid_first_centre_at_or_after(g->y0, g->cell, ylo) - 1, iy1 = grid_last_centre_at_or_before(g->y0, g->cell, yhi) + 1;
                 if (iy0 < 0) iy0 = 0;
                 if (iy1 > g->ny - 1) iy1 = g->ny - 1;
                 for (int iy = iy0; iy <= iy1; iy++) {
-                    double y = cell_y(g, iy);
+                    double y = grid_cell_y(g, iy);
                     if ((a[1] <= y) == (b[1] <= y)) continue;
                     if (pass == 0) start[iy + 1]++;
                     else xs[start[iy]++] = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
@@ -92,8 +92,8 @@ static void fill_shape(HeightMap *h, const Shape *s, float z)
         qsort(row_xs, (size_t)n, sizeof *row_xs, cmp_double);
         float *row = &h->h[(size_t)iy * (size_t)g->nx];
         for (int k = 0; k + 1 < n; k += 2) {
-            int ix0 = first_centre_at_or_after(g->x0, g->cell, row_xs[k]);
-            int ix1 = first_centre_at_or_after(g->x0, g->cell, row_xs[k + 1]) - 1;     /* centre < right crossing */
+            int ix0 = grid_first_centre_at_or_after(g->x0, g->cell, row_xs[k]);
+            int ix1 = grid_first_centre_at_or_after(g->x0, g->cell, row_xs[k + 1]) - 1;     /* centre < right crossing */
             if (ix0 < 0) ix0 = 0;
             if (ix1 > g->nx - 1) ix1 = g->nx - 1;
             for (int ix = ix0; ix <= ix1; ix++)
@@ -120,8 +120,8 @@ static void lower_to_surface(HeightMap *h, const SlopeSurface *sf)
             lo[0] = fmin(lo[0], t->p[k][0]); hi[0] = fmax(hi[0], t->p[k][0]);
             lo[1] = fmin(lo[1], t->p[k][1]); hi[1] = fmax(hi[1], t->p[k][1]);
         }
-        int ix0 = first_centre_at_or_after(g->x0, g->cell, lo[0] - g->cell), ix1 = last_centre_at_or_before(g->x0, g->cell, hi[0] + g->cell);
-        int iy0 = first_centre_at_or_after(g->y0, g->cell, lo[1] - g->cell), iy1 = last_centre_at_or_before(g->y0, g->cell, hi[1] + g->cell);
+        int ix0 = grid_first_centre_at_or_after(g->x0, g->cell, lo[0] - g->cell), ix1 = grid_last_centre_at_or_before(g->x0, g->cell, hi[0] + g->cell);
+        int iy0 = grid_first_centre_at_or_after(g->y0, g->cell, lo[1] - g->cell), iy1 = grid_last_centre_at_or_before(g->y0, g->cell, hi[1] + g->cell);
         if (ix0 < 0) ix0 = 0;
         if (iy0 < 0) iy0 = 0;
         if (ix1 > g->nx - 1) ix1 = g->nx - 1;
@@ -133,7 +133,7 @@ static void lower_to_surface(HeightMap *h, const SlopeSurface *sf)
                 size_t i = (size_t)iy * (size_t)g->nx + (size_t)ix;
                 float *cell = &h->h[i];
                 if (in.h[i] == 0 || *cell == h->floor) continue;
-                if (!surface_height_at(&one, cell_x(g, ix), cell_y(g, iy), &z)) continue;
+                if (!surface_height_at(&one, grid_cell_x(g, ix), grid_cell_y(g, iy), &z)) continue;
                 if ((float)z < *cell) *cell = (float)z;
             }
     }
@@ -153,14 +153,14 @@ static Grid layers_grid(const Layers *layers, double tool_radius)
     }
     if (lo[0] > hi[0]) { lo[0] = lo[1] = hi[0] = hi[1] = 0; }
     double margin = tool_radius + GRID_MARGIN;
-    double cell = sim_cell(2 * tool_radius);
+    double cell = heightmap_cell(2 * tool_radius);
     Grid g = { lo[0] - margin, lo[1] - margin, cell, 0, 0 };
     g.nx = (int)ceil((hi[0] - lo[0] + 2 * margin) / cell - 1e-9);
     g.ny = (int)ceil((hi[1] - lo[1] + 2 * margin) / cell - 1e-9);
     return g;
 }
 
-double sim_grid_cells(const Layers *layers, double tool_radius)
+double heightmap_cell_count(const Layers *layers, double tool_radius)
 {
     Grid g = layers_grid(layers, tool_radius);
     return (double)g.nx * (double)g.ny;
@@ -171,7 +171,7 @@ double sim_grid_cells(const Layers *layers, double tool_radius)
 static Voids *stock_voids(const Layers *layers, const HeightMap *stock)
 {
     const Grid *g = &stock->grid;
-    size_t n = cell_count(g);
+    size_t n = grid_cell_count(g);
     Voids *v = calloc(1, sizeof *v);
     int *last = malloc((n ? n : 1) * sizeof *last);
     float *open = malloc((n ? n : 1) * sizeof *open);          /* top of the gap a cell is in, or NAN */
@@ -229,7 +229,7 @@ bool heightmap_matches_footprint(const HeightMap *target, const Shape *footprint
     HeightMap model;
     heightmap_alloc(&model, g, target->floor);
     fill_shape(&model, footprint, target->floor + 1);
-    size_t n = cell_count(g);
+    size_t n = grid_cell_count(g);
     unsigned char *differ = malloc(n ? n : 1);
     if (!differ) abort();
     for (size_t i = 0; i < n; i++) differ[i] = (target->h[i] != target->floor) != (model.h[i] != model.floor);
@@ -242,7 +242,7 @@ bool heightmap_matches_footprint(const HeightMap *target, const Shape *footprint
             for (int dy = -1; block && dy <= 1; dy++)
                 for (int dx = -1; block && dx <= 1; dx++)
                     block = differ[(size_t)(iy + dy) * (size_t)g->nx + (size_t)(ix + dx)];
-            if (block) { match = false; *x = cell_x(g, ix); *y = cell_y(g, iy); }
+            if (block) { match = false; *x = grid_cell_x(g, ix); *y = grid_cell_y(g, iy); }
         }
     free(differ);
     return match;

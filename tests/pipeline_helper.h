@@ -134,4 +134,21 @@ static inline void case_free(Case *c)
     issues_free(&c->issues);
 }
 
+/* Layers of the two meshes, zeroed at the stock top; the meshes are freed. Needs test.h before
+   this header. */
+static inline bool build_layers(Mesh stock, Mesh target, const Config *cfg, Layers *out)
+{
+    double lo[3], hi[3];
+    mesh_bounds(&stock, lo, hi);
+    shape_translate(&stock, 0, 0, -hi[2]);
+    shape_translate(&target, 0, 0, -hi[2]);
+    Error err = { { 0 } };
+    bool ok = layers_build_one(&stock, &target, cfg, out, &err);
+    if (!ok) fprintf(stderr, "%s\n", err.msg);
+    CHECK(ok);
+    mesh_free(&stock);
+    mesh_free(&target);
+    return ok;
+}
+
 #endif

@@ -10,7 +10,7 @@
    is what the simulation cuts; the target's is what the result is compared with. */
 
 /* The grid cell for a tool: tool_diameter / 40, clamped to [0.02, 0.05] mm. */
-double sim_cell(double tool_diameter);
+double heightmap_cell(double tool_diameter);
 typedef struct { double x0, y0, cell; int nx, ny; } Grid;   /* cell (ix, iy) centre = x0 + (ix + 0.5) * cell, same for y */
 /* The hollows of a 3D stock: per cell, the Z ranges under its top where there is no material, from
    the top down. Shared by the maps copied from the stock's (counted in refs), never changed. */
@@ -19,7 +19,7 @@ typedef struct { float top, bottom; int next; } Gap;      /* next: the gap below
 typedef struct { int *first; Gap *items; int count, cap; int refs; } Voids;   /* first: per cell, or -1 */
 
 typedef struct {
-    Grid grid;                    /* stock XY bounds + (tool radius + 2.0 mm) margin, cell = sim_cell(2 * tool radius) */
+    Grid grid;                    /* stock XY bounds + (tool radius + 2.0 mm) margin, cell = heightmap_cell(2 * tool radius) */
     float floor;                  /* "no material" value: stock_bottom - 1.0 */
     float *h;                     /* top surface Z per cell, row-major: h[iy * nx + ix] */
     Voids *voids;                 /* NULL for a solid stock. When a cut reaches the top of a gap, the
@@ -28,7 +28,7 @@ typedef struct {
 
 /* Number of cells heightmap_from_layers allocates for these layers and tool radius (the same
    computation, so a size guard cannot drift from the allocation). */
-double sim_grid_cells(const Layers *layers, double tool_radius);
+double heightmap_cell_count(const Layers *layers, double tool_radius);
 
 /* Each cell: z_top of the highest layer whose stock (or target) section contains the cell centre,
    else floor. The stock map of a 3D stock also gets `voids`, from the layers that do not. In the
@@ -45,18 +45,18 @@ void heightmap_free(HeightMap *h);
 
 /* ---- cells ---- */
 
-static inline size_t cell_count(const Grid *g) { return (size_t)g->nx * (size_t)g->ny; }
-static inline double cell_x(const Grid *g, int ix) { return g->x0 + (ix + 0.5) * g->cell; }
-static inline double cell_y(const Grid *g, int iy) { return g->y0 + (iy + 0.5) * g->cell; }
+static inline size_t grid_cell_count(const Grid *g) { return (size_t)g->nx * (size_t)g->ny; }
+static inline double grid_cell_x(const Grid *g, int ix) { return g->x0 + (ix + 0.5) * g->cell; }
+static inline double grid_cell_y(const Grid *g, int iy) { return g->y0 + (iy + 0.5) * g->cell; }
 
 /* First index whose cell centre is at or after coordinate v. */
-static inline int first_centre_at_or_after(double origin, double cell, double v)
+static inline int grid_first_centre_at_or_after(double origin, double cell, double v)
 {
     return (int)ceil((v - origin) / cell - 0.5);
 }
 
 /* Last index whose cell centre is at or before coordinate v. */
-static inline int last_centre_at_or_before(double origin, double cell, double v)
+static inline int grid_last_centre_at_or_before(double origin, double cell, double v)
 {
     return (int)floor((v - origin) / cell - 0.5);
 }

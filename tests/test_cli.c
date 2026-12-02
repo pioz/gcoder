@@ -537,7 +537,7 @@ TEST(grid_size_guard_matches_the_allocation)
     CHECK(layers_build_one(&m, &t, &cfg, &L, &e));
     HeightMap h;
     heightmap_from_layers(&L, false, 1.0, &h);
-    CHECK_NEAR(sim_grid_cells(&L, 1.0), (double)h.grid.nx * h.grid.ny, 0);
+    CHECK_NEAR(heightmap_cell_count(&L, 1.0), (double)h.grid.nx * h.grid.ny, 0);
     heightmap_free(&h);
     layers_free(&L);
     mesh_free(&m);

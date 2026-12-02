@@ -25,12 +25,12 @@ static bool apply_segment(HeightMap *h, const Segment *s, double fraction, doubl
     bool touched = false;
     double best = INFINITY;
 
-    int iy0 = first_centre_at_or_after(g->y0, g->cell, fmin(sy, sy + dy) - r);
-    int iy1 = last_centre_at_or_before(g->y0, g->cell, fmax(sy, sy + dy) + r);
+    int iy0 = grid_first_centre_at_or_after(g->y0, g->cell, fmin(sy, sy + dy) - r);
+    int iy1 = grid_last_centre_at_or_before(g->y0, g->cell, fmax(sy, sy + dy) + r);
     if (iy0 < 0) iy0 = 0;
     if (iy1 > g->ny - 1) iy1 = g->ny - 1;
     for (int iy = iy0; iy <= iy1; iy++) {
-        double cy = cell_y(g, iy);
+        double cy = grid_cell_y(g, iy);
         /* x range of the tool centre over the part of the segment within r of this row, grown by r */
         double t0 = 0, t1 = 1;
         if (fabs(dy) > 1e-12) {
@@ -40,13 +40,13 @@ static bool apply_segment(HeightMap *h, const Segment *s, double fraction, doubl
             if (t0 > t1) continue;
         }
         double xa = sx + t0 * dx, xb = sx + t1 * dx;
-        int ix0 = first_centre_at_or_after(g->x0, g->cell, fmin(xa, xb) - r);
-        int ix1 = last_centre_at_or_before(g->x0, g->cell, fmax(xa, xb) + r);
+        int ix0 = grid_first_centre_at_or_after(g->x0, g->cell, fmin(xa, xb) - r);
+        int ix1 = grid_last_centre_at_or_before(g->x0, g->cell, fmax(xa, xb) + r);
         if (ix0 < 0) ix0 = 0;
         if (ix1 > g->nx - 1) ix1 = g->nx - 1;
         float *row = &h->h[(size_t)iy * (size_t)g->nx];
         for (int ix = ix0; ix <= ix1; ix++) {
-            double cx = cell_x(g, ix), px = sx - cx, py = sy - cy;
+            double cx = grid_cell_x(g, ix), px = sx - cx, py = sy - cy;
             double c = px * px + py * py - r2;
             /* the parameters where the tool's disc covers the cell centre: |P(t) - C| <= r */
             double lo, hi;
@@ -145,8 +145,8 @@ static Component *component_stats(const Grid *g, const int *labels, int count)
             if (ix > p->ix1) p->ix1 = ix;
             if (iy < p->iy0) p->iy0 = iy;
             if (iy > p->iy1) p->iy1 = iy;
-            p->sx += cell_x(g, ix);
-            p->sy += cell_y(g, iy);
+            p->sx += grid_cell_x(g, ix);
+            p->sy += grid_cell_y(g, iy);
         }
     return c;
 }
@@ -218,7 +218,7 @@ static void remove_loose_pieces(HeightMap *res, const HeightMap *target, int *la
                                 IssueList *issues)
 {
     const Grid *g = &res->grid;
-    size_t n = cell_count(g);
+    size_t n = grid_cell_count(g);
     for (size_t i = 0; i < n; i++) mask[i] = res->h[i] > res->floor;
     int count = label_components(mask, g->nx, g->ny, labels);
     if (count == 0) return;
@@ -254,7 +254,7 @@ static int cmp_float(const void *a, const void *b)
 static FloatList target_levels(const HeightMap *target, bool *many)
 {
     FloatList l = { 0 };
-    size_t n = cell_count(&target->grid);
+    size_t n = grid_cell_count(&target->grid);
     *many = false;
     for (size_t i = 0; i < n && !*many; i++) {
         int k = l.count - 1;                      /* neighbours mostly repeat the last height found */
@@ -280,7 +280,7 @@ static double *distance_below_near(const HeightMap *target, const double *limit,
                                    int reach)
 {
     const Grid *g = &target->grid;
-    size_t n = cell_count(g);
+    size_t n = grid_cell_count(g);
     double *out = malloc((n ? n : 1) * sizeof *out);
     int side = 2 * reach + 1, count = 0;
     Offset *offsets = malloc((size_t)side * (size_t)side * sizeof *offsets);
@@ -318,7 +318,7 @@ static double *distance_below_near(const HeightMap *target, const double *limit,
 static double *distance_below(const HeightMap *target, const double *limit, const unsigned char *allowed, int reach)
 {
     const Grid *g = &target->grid;
-    size_t n = cell_count(g);
+    size_t n = grid_cell_count(g);
     bool many;
     FloatList lv = target_levels(target, &many);
     if (many) {
@@ -361,7 +361,7 @@ static Component *gouge_components(const HeightMap *res, const HeightMap *target
                                    int *labels, unsigned char *mask, int *count)
 {
     const Grid *g = &res->grid;
-    size_t n = cell_count(g);
+    size_t n = grid_cell_count(g);
     double *limit = malloc(n * sizeof *limit);
     if (!limit) abort();
     int gouged = 0;
@@ -435,7 +435,7 @@ static Leftovers leftover_components(const HeightMap *res, const HeightMap *targ
 {
     Leftovers out = { 0 };
     const Grid *g = &res->grid;
-    size_t n = cell_count(g);
+    size_t n = grid_cell_count(g);
     double *limit = malloc(n * sizeof *limit);
     unsigned char *clear = malloc(n);
     if (!limit || !clear) abort();
@@ -534,7 +534,7 @@ static void check_deep_cut(const Grid *g, const float *taken, double limit, doub
                     float t = taken[(size_t)(iy + dy) * (size_t)g->nx + (size_t)(ix + dx)];
                     if (t < least) least = t;
                 }
-            if (least > limit && least > worst) { worst = least; at[0] = cell_x(g, ix); at[1] = cell_y(g, iy); }
+            if (least > limit && least > worst) { worst = least; at[0] = grid_cell_x(g, ix); at[1] = grid_cell_y(g, iy); }
         }
     if (worst > 0)
         issue_add(issues, SEV_ERROR, "deep_cut", at,
@@ -548,7 +548,7 @@ void sim_verify(const HeightMap *stock, const HeightMap *target, const SegmentLi
     double r = tool_radius(cfg), tol = cfg->tolerance;
     heightmap_copy(stock, result);
     bool reported = false;
-    size_t cells = cell_count(&result->grid);
+    size_t cells = grid_cell_count(&result->grid);
     float *taken = calloc(cells ? cells : 1, sizeof *taken);
     if (!taken) abort();
     for (int i = 0; i < segs->count; i++) {
@@ -563,7 +563,7 @@ void sim_verify(const HeightMap *stock, const HeightMap *target, const SegmentLi
     }
     check_deep_cut(&result->grid, taken, cfg->depth_per_pass + tol, cfg->depth_per_pass, issues);
     free(taken);
-    size_t n = cell_count(&result->grid);
+    size_t n = grid_cell_count(&result->grid);
     int *labels = malloc((n ? n : 1) * sizeof *labels);
     unsigned char *mask = malloc(n ? n : 1);
     if (!labels || !mask) abort();
@@ -577,7 +577,7 @@ void sim_verify(const HeightMap *stock, const HeightMap *target, const SegmentLi
 void sim_classify(const HeightMap *surface, const HeightMap *target, double stock_bottom, const Config *cfg,
                   unsigned char *out)
 {
-    size_t n = cell_count(&surface->grid);
+    size_t n = grid_cell_count(&surface->grid);
     HeightMap res;
     heightmap_copy(surface, &res);
     int *labels = malloc((n ? n : 1) * sizeof *labels);

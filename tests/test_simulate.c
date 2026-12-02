@@ -42,22 +42,6 @@ static void dump_issues(const IssueList *l)
 /* CHECK that also lists the issues when it fails. */
 #define CHECK_ISSUES(cond, list) do { if (!(cond)) dump_issues(list); CHECK(cond); } while (0)
 
-/* Layers of the two meshes, zeroed at the stock top; the meshes are freed. */
-static bool build_layers(Mesh stock, Mesh target, const Config *cfg, Layers *out)
-{
-    double lo[3], hi[3];
-    mesh_bounds(&stock, lo, hi);
-    shape_translate(&stock, 0, 0, -hi[2]);
-    shape_translate(&target, 0, 0, -hi[2]);
-    Error err = { { 0 } };
-    bool ok = layers_build_one(&stock, &target, cfg, out, &err);
-    if (!ok) fprintf(stderr, "%s\n", err.msg);
-    CHECK(ok);
-    mesh_free(&stock);
-    mesh_free(&target);
-    return ok;
-}
-
 typedef struct { Case c; HeightMap stock, target, result; } Run;
 
 static void run_verify(Run *r, const Config *cfg)
@@ -137,67 +121,6 @@ static Segment seg(double x0, double y0, double z0, double x1, double y1, double
 {
     Segment s = { x0, y0, z0, x1, y1, z1, cutting, 1, 0 };
     return s;
-}
-
-/* ---- heightmaps ---- */
-
-TEST(heightmap_of_plate_with_hole)
-{
-    Config cfg = make_cfg();
-    double hole[1][3] = { { 20, 15, 6 } };
-    Mesh target = shape_plate(60, 30, 3, hole, 1, 64);
-    add_rect_hole(&target, 40, 10, 50, 20, 2, 3);       /* a 1 mm deep pocket */
-    Layers L;
-    if (!build_layers(plate(), target, &cfg, &L)) return;
-    HeightMap s, t;
-    heightmap_from_layers(&L, false, 1.0, &s);
-    heightmap_from_layers(&L, true, 1.0, &t);
-    CHECK_NEAR(t.floor, -4.0, 1e-6);
-    CHECK_NEAR(t.grid.cell, 0.05, 1e-12);                /* sim_cell(2.0) */
-    CHECK_NEAR(t.grid.x0, -3.0, 1e-9);                   /* margin: tool radius + 2 */
-    CHECK_NEAR(t.grid.y0, -3.0, 1e-9);
-    CHECK(t.grid.nx == 1320 && t.grid.ny == 720);
-    CHECK(s.grid.nx == t.grid.nx && s.grid.ny == t.grid.ny);
-    CHECK_NEAR(at(&t, 5, 5), 0.0, 1e-6);                 /* on the plate */
-    CHECK_NEAR(at(&t, 59.9, 29.9), 0.0, 1e-6);
-    CHECK_NEAR(at(&t, 20, 15), -4.0, 1e-6);              /* in the hole */
-    CHECK_NEAR(at(&t, 22.9, 15), -4.0, 1e-6);
-    CHECK_NEAR(at(&t, 23.1, 15), 0.0, 1e-6);
-    CHECK_NEAR(at(&t, 45, 15), -1.0, 1e-6);              /* pocket floor */
-    CHECK_NEAR(at(&t, -0.1, 15), -4.0, 1e-6);            /* outside */
-    CHECK_NEAR(at(&t, 60.1, 15), -4.0, 1e-6);
-    CHECK_NEAR(at(&t, 30, -2.9), -4.0, 1e-6);
-    CHECK_NEAR(at(&s, 20, 15), 0.0, 1e-6);               /* the stock has no hole */
-    CHECK_NEAR(at(&s, 45, 15), 0.0, 1e-6);
-    CHECK_NEAR(at(&s, 60.1, 15), -4.0, 1e-6);
-    heightmap_free(&s);
-    heightmap_free(&t);
-    layers_free(&L);
-}
-
-TEST(heightmap_negative_coordinates)
-{
-    Config cfg = make_cfg();
-    double hole[1][3] = { { 20, 15, 6 } };
-    Mesh stock = plate(), target = shape_plate(60, 30, 3, hole, 1, 64);
-    shape_translate(&stock, -100, -50, -7);
-    shape_translate(&target, -100, -50, -7);
-    Layers L;
-    if (!build_layers(stock, target, &cfg, &L)) return;
-    HeightMap t;
-    heightmap_from_layers(&L, true, 1.5, &t);
-    CHECK_NEAR(t.grid.x0, -103.5, 1e-9);
-    CHECK_NEAR(t.grid.y0, -53.5, 1e-9);
-    CHECK_NEAR(t.grid.x0 + t.grid.nx * t.grid.cell, -36.5, 1e-6);
-    CHECK_NEAR(t.grid.y0 + t.grid.ny * t.grid.cell, -16.5, 1e-6);
-    CHECK_NEAR(at(&t, -95, -45), 0.0, 1e-6);
-    CHECK_NEAR(at(&t, -80, -35), -4.0, 1e-6);
-    CHECK_NEAR(at(&t, -100.1, -45), -4.0, 1e-6);
-    CHECK_NEAR(at(&t, -99.9, -45), 0.0, 1e-6);
-    CHECK_NEAR(at(&t, -40.1, -20.1), 0.0, 1e-6);
-    CHECK_NEAR(at(&t, -39.9, -20.1), -4.0, 1e-6);
-    heightmap_free(&t);
-    layers_free(&L);
 }
 
 TEST(apply_lowers_only_cells_under_the_tool)
@@ -865,13 +788,13 @@ static void check_skin(double skin, double d, bool error)
 {
     Run r = skin_run(skin, d);
     if (r.c.ok) {
-        CHECK_NEAR(r.result.grid.cell, sim_cell(d), 1e-12);
+        CHECK_NEAR(r.result.grid.cell, heightmap_cell(d), 1e-12);
         CHECK_ISSUES(count_issues(&r.c.issues, "leftover", error ? SEV_ERROR : SEV_WARNING) == 1, &r.c.issues);
         CHECK_ISSUES(r.c.issues.count == 1, &r.c.issues);
         const Issue *e = find_issue(&r.c.issues, "leftover", error ? SEV_ERROR : SEV_WARNING);
         if (e) {
             CHECK_CONTAINS(e->message, "thick");
-            CHECK_NEAR(leftover_mm(e), skin, sim_cell(d) + 0.01);
+            CHECK_NEAR(leftover_mm(e), skin, heightmap_cell(d) + 0.01);
             CHECK_NEAR(e->x, 55 + skin / 2, 0.1);
         }
     }
@@ -1012,7 +935,7 @@ static void verify_pocket(double d, double deg, double overcut, double z, IssueL
     cfg.max_residue = 0.25 * d;
     cfg.depth_per_pass = 100;                    /* one pass at full depth: not what this is about */
     HeightMap st, tg, res;
-    double cell = sim_cell(d);
+    double cell = heightmap_cell(d);
     pocket_map(&st, &f, cell, false);
     pocket_map(&tg, &f, cell, true);
     SegmentList sl = { segs, n, n };
@@ -1020,15 +943,6 @@ static void verify_pocket(double d, double deg, double overcut, double z, IssueL
     heightmap_free(&st);
     heightmap_free(&tg);
     heightmap_free(&res);
-}
-
-TEST(cell_scales_with_the_tool)
-{
-    CHECK_NEAR(sim_cell(2.0), 0.05, 1e-12);
-    CHECK_NEAR(sim_cell(3.0), 0.05, 1e-12);
-    CHECK_NEAR(sim_cell(1.0), 0.025, 1e-12);
-    CHECK_NEAR(sim_cell(0.8), 0.02, 1e-12);
-    CHECK_NEAR(sim_cell(0.6), 0.02, 1e-12);
 }
 
 /* Sharp 90-degree corners leave (sqrt(2) - 1) r = 0.207 d, under the default max_residue 0.25 d. */
@@ -1234,59 +1148,8 @@ TEST(classify_skipped_feature_is_left)
     run_free(&r);
 }
 
-TEST(target_map_matches_the_model_footprint)
-{
-    Config cfg = make_cfg();
-    double holes[1][3] = { { 20, 15, 4 } };
-    Mesh target = shape_plate(60, 30, 3, holes, 1, 64);
-    shape_add_caps(&target);
-    Shape foot;
-    shape_from_triangles_xy(&target, &foot);
-    Layers L;
-    if (!build_layers(plate(), target, &cfg, &L)) { shape_free(&foot); return; }
-    HeightMap h;
-    heightmap_from_layers(&L, true, tool_radius(&cfg), &h);
-    double x = -1, y = -1;
-    CHECK(heightmap_matches_footprint(&h, &foot, &x, &y));
-
-    /* a deliberately wrong map: a 10 mm strip of the part missing, as the old even-odd slicing of
-       two overlapping bodies made it */
-    const Grid *g = &h.grid;
-    for (int iy = 0; iy < g->ny; iy++)
-        for (int ix = 0; ix < g->nx; ix++) {
-            double cx = g->x0 + (ix + 0.5) * g->cell;
-            if (cx > 40 && cx < 50) h.h[(size_t)iy * (size_t)g->nx + (size_t)ix] = h.floor;
-        }
-    CHECK(!heightmap_matches_footprint(&h, &foot, &x, &y));
-    CHECK(x > 40 && x < 50 && y > 0 && y < 30);
-
-    /* and one with material where the model has none (the hole filled) */
-    heightmap_free(&h);
-    heightmap_from_layers(&L, true, tool_radius(&cfg), &h);
-    for (int iy = 0; iy < g->ny; iy++)
-        for (int ix = 0; ix < g->nx; ix++) {
-            double cx = g->x0 + (ix + 0.5) * g->cell, cy = g->y0 + (iy + 0.5) * g->cell;
-            if (hypot(cx - 20, cy - 15) < 1.8) h.h[(size_t)iy * (size_t)g->nx + (size_t)ix] = 0;
-        }
-    CHECK(!heightmap_matches_footprint(&h, &foot, &x, &y));
-
-    /* a one-cell rim is tolerated */
-    heightmap_free(&h);
-    heightmap_from_layers(&L, true, tool_radius(&cfg), &h);
-    for (int iy = 0; iy < g->ny; iy++) {
-        int ix = (int)floor((60 - g->x0) / g->cell);
-        h.h[(size_t)iy * (size_t)g->nx + (size_t)ix] = 0;
-    }
-    CHECK(heightmap_matches_footprint(&h, &foot, &x, &y));
-    heightmap_free(&h);
-    layers_free(&L);
-    shape_free(&foot);
-}
-
 int main(void)
 {
-    RUN(heightmap_of_plate_with_hole);
-    RUN(heightmap_negative_coordinates);
     RUN(apply_lowers_only_cells_under_the_tool);
     RUN(apply_fraction_stops_midway);
     RUN(drilled_hole_verifies_clean);
@@ -1315,13 +1178,11 @@ int main(void)
     RUN(rounding_film_at_the_bottom_is_no_material);
     RUN(verify_with_negative_coordinates);
     RUN(many_leftover_warnings_collapse_into_one);
-    RUN(cell_scales_with_the_tool);
     RUN(small_tool_corners_are_warnings_at_any_angle);
     RUN(gouge_threshold_follows_the_tolerance_at_any_angle);
     RUN(pocket_floor_too_high_reports_height_and_area);
     RUN(classify_correct_job_leaves_only_warned_corners);
     RUN(classify_gouge_where_verify_reports_it);
     RUN(classify_skipped_feature_is_left);
-    RUN(target_map_matches_the_model_footprint);
     TEST_MAIN_END;
 }

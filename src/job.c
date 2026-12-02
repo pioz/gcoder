@@ -19,13 +19,13 @@ void job_free(Job *job)
 
 static bool check_grid_size(const Job *job, Error *err)
 {
-    double cells = sim_grid_cells(&job->layers, tool_radius(&job->cfg));
+    double cells = heightmap_cell_count(&job->layers, tool_radius(&job->cfg));
     if (cells <= JOB_MAX_CELLS) return true;
     double lo[3], hi[3];
     meshlist_bounds(&job->models.stock, lo, hi);
     return fail(err, "the stock (%.1f x %.1f mm) is too large to verify: at a cell size of %.3f mm the "
                      "simulation needs %.0f cells, more than the limit of %.0f",
-                hi[0] - lo[0], hi[1] - lo[1], sim_cell(job->cfg.tool_diameter), cells, JOB_MAX_CELLS);
+                hi[0] - lo[0], hi[1] - lo[1], heightmap_cell(job->cfg.tool_diameter), cells, JOB_MAX_CELLS);
 }
 
 /* The verifier's target map comes from the same layers as the toolpath, so a slicing mistake would
