@@ -580,6 +580,18 @@ TEST(sliver_of_the_cut_beside_does_not_raise_a_through_cut)
             CHECK_NEAR(f.items[i].z_bottom, 0, 1e-9);
         }
         CHECK(through == 1);
+        /* and it stays there once the cuts are ordered and their starts settled: the step is a
+           pocket cut before it, so its material is gone when the through cut comes */
+        features_order(&f, &cfg);
+        bool settled = features_settle(&l, &f, &cfg, &err);
+        if (!settled) fprintf(stderr, "%s\n", err.msg);
+        CHECK(settled);
+        CHECK(f.count == 2);
+        if (settled && f.count == 2) {
+            CHECK(f.items[0].kind == FEAT_POCKET);
+            CHECK(f.items[1].through);
+            CHECK_NEAR(f.items[1].z_top, 3, 1e-9);
+        }
         features_free(&f);
     }
     layers_free(&l);
