@@ -128,6 +128,12 @@ static void print_extent(FILE *out, const SegmentList *segs)
             print_mm(lo[1]), print_mm(hi[1]), print_mm(lo[2]), print_mm(hi[2]));
 }
 
+/* Removes a stale program. Only a file: `output` may name something else by mistake, a folder for one. */
+static void remove_output(const char *path)
+{
+    if (path_is_file(path)) remove(path);
+}
+
 static void print_issues(FILE *out, const Job *job, Severity sev)
 {
     for (int i = 0; i < job->issues.count; i++) {
@@ -198,14 +204,14 @@ int cli_main(int argc, char **argv, FILE *out, FILE *errout, ViewerFn viewer)
         char output[sizeof job.cfg.output];
         if (job.cfg.output[0]) snprintf(output, sizeof output, "%s", job.cfg.output);
         else config_default_output(config, output, sizeof output);
-        if (!config_same_file(output, config)) remove(output);
+        if (!config_same_file(output, config)) remove_output(output);
         job_free(&job);
         return 1;
     }
 
     int code = 0;
     if (job.features.count == 0) {
-        remove(job.cfg.output);
+        remove_output(job.cfg.output);
         bool ignored = false;
         for (int i = 0; i < job.issues.count; i++)
             if (strcmp(job.issues.items[i].code, "ignored_difference") == 0) ignored = true;
@@ -226,11 +232,11 @@ int cli_main(int argc, char **argv, FILE *out, FILE *errout, ViewerFn viewer)
     print_issues(out, &job, SEV_WARNING);
     if (job_rejected(&job)) {
         print_issues(out, &job, SEV_ERROR);
-        remove(job.cfg.output);
+        remove_output(job.cfg.output);
         code = 1;
     } else if (!write_gcode(&job, &err)) {
         fprintf(errout, "error: %s\n", err.msg);
-        remove(job.cfg.output);
+        remove_output(job.cfg.output);
         code = 1;
     } else {
         fprintf(out, "Wrote %s\n", job.cfg.output);

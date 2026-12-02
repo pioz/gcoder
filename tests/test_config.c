@@ -1,5 +1,6 @@
 #include "test.h"
 #include "config.h"
+#include "platform.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -198,6 +199,26 @@ TEST(output_over_an_input_is_error)
     unlink(stl);
 }
 
+/* A path names a file only when it is one: a folder is not, and neither is a name that is not there. */
+TEST(path_is_file_tells_files_from_folders)
+{
+    char dir[TEST_DIR_MAX], path[1100], missing[1100], full[1200];
+    write_conf("tool: {diameter: 2}\n", dir, sizeof dir, path, sizeof path);
+    snprintf(missing, sizeof missing, "%s/nothing.nc", dir);
+    CHECK(path_is_file(path));
+    CHECK(!path_is_file(dir));
+    CHECK(!path_is_file(missing));
+    /* an absolute path comes back as it is, normalized; a relative one gains the current folder */
+    CHECK(path_full(path, full, sizeof full));
+    CHECK(path_same_file(full, path));
+    CHECK(path_full("conf.yml", full, sizeof full));
+    CHECK(path_is_absolute(full));
+    CHECK(strlen(full) > strlen("conf.yml"));
+    CHECK(strcmp(full + strlen(full) - strlen("/conf.yml"), "/conf.yml") == 0);
+    char tiny[4];
+    CHECK(!path_full(path, tiny, sizeof tiny));
+}
+
 /* conf.yml.example is the user-facing reference: it must load, and every value it shows must be
    the real default. */
 TEST(example_config_shows_the_defaults)
@@ -247,6 +268,7 @@ int main(void)
     RUN(missing_file_is_error);
     RUN(duplicate_key_is_error);
     RUN(output_over_an_input_is_error);
+    RUN(path_is_file_tells_files_from_folders);
     RUN(example_config_shows_the_defaults);
     TEST_MAIN_END;
 }

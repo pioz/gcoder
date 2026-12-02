@@ -373,15 +373,8 @@ bool config_load(const char *path, Config *out, Error *err)
     if (!f) return fail(err, "config: cannot open %s: %s", path, strerror(errno));
 
     /* Directory of the config file, made absolute so later chdir calls do not matter. */
-    char abs[CONFIG_PATH_MAX], given[CONFIG_PATH_MAX / 2];
-    snprintf(given, sizeof given, "%s", path);
-    path_normalize(given);
-    if (path_is_absolute(given)) snprintf(abs, sizeof abs, "%s", given);
-    else {
-        char cwd[CONFIG_PATH_MAX / 2];
-        if (!path_cwd(cwd, sizeof cwd)) { fclose(f); return fail(err, "config: cannot get working directory"); }
-        snprintf(abs, sizeof abs, "%s/%s", cwd, given);
-    }
+    char abs[CONFIG_PATH_MAX];
+    if (!path_full(path, abs, sizeof abs)) { fclose(f); return fail(err, "config: cannot resolve the path %s", path); }
     char dir[CONFIG_PATH_MAX];
     snprintf(dir, sizeof dir, "%s", abs);
     char *slash = strrchr(dir, '/');

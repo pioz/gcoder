@@ -8,6 +8,13 @@ typedef struct { int x0, y0, x1, y1; } Rect;   /* inclusive cell indices; empty 
 
 static const Rect EMPTY = { 0, 0, -1, -1 };
 
+/* The cells an interval of segments changes, with their value before the interval and after it. Going
+   back over the interval puts the old values in, going forward over it the new ones: either costs the
+   cells that change, a fraction of a per cent of the map, where a copy of the map costs all of them.
+   A log is complete once playback has run through its whole interval. */
+typedef struct { int cell; float before, after; } Change;
+typedef struct { Change *items; int count, cap; bool complete; Rect rect; } Log;
+
 struct Player {
     const HeightMap *stock;       /* the t = 0 snapshot */
     const SegmentList *segs;
@@ -19,8 +26,11 @@ struct Player {
     Rect partial;                 /* cells where view may differ from cur */
     Rect dirty;
     int interval;
-    float **snaps;                /* snaps[k - 1]: state after k * interval segments; NULL until passed */
-    int nsnaps;
+    Log *logs;                    /* logs[j]: what the segments [j * interval, (j + 1) * interval) change */
+    int nlogs;
+    unsigned char *logged;        /* per cell: already in the log being written */
+    size_t budget, used;          /* bytes of log entries allowed and held */
+    bool full;                    /* the budget ran out: no further log is written */
 };
 
 /* ---- rectangles ---- */
@@ -57,14 +67,6 @@ static Rect segment_rect(const Player *p, const Segment *s, double frac)
     return r;
 }
 
-/* Union of the rectangles of segments [a, b). */
-static Rect segments_rect(const Player *p, int a, int b)
-{
-    Rect u = EMPTY;
-    for (int i = a; i < b; i++) u = rect_union(u, segment_rect(p, &p->segs->items[i], 1.0));
-    return u;
-}
-
 static void copy_rect(float *dst, const float *src, const Grid *g, Rect r)
 {
     if (rect_empty(r)) return;
@@ -96,28 +98,23 @@ Player *player_new_with(const HeightMap *stock, const SegmentList *segs, double 
     p->partial = EMPTY;
     p->dirty = full_rect(&stock->grid);
 
-    int n = segs->count;
-    size_t snap_bytes = (size_t)stock->grid.nx * (size_t)stock->grid.ny * sizeof(float);
-    size_t fit = snap_bytes ? budget_bytes / snap_bytes : 0;     /* snapshots after t = 0 that fit */
     p->interval = interval < 1 ? 1 : interval;
-    if (n > 0) {
-        /* (n - 1) / interval snapshots are needed; at most `fit` are allowed */
-        double need = ceil((double)n / ((double)fit + 1));
-        if (need > p->interval) p->interval = (int)need;
-        p->nsnaps = (n - 1) / p->interval;
-    }
-    if (p->nsnaps > 0) {
-        p->snaps = calloc((size_t)p->nsnaps, sizeof *p->snaps);
-        if (!p->snaps) abort();
-    }
+    p->budget = budget_bytes;
+    p->nlogs = (segs->count + p->interval - 1) / p->interval;
+    size_t cells = (size_t)stock->grid.nx * (size_t)stock->grid.ny;
+    p->logs = calloc((size_t)(p->nlogs ? p->nlogs : 1), sizeof *p->logs);
+    p->logged = calloc(cells ? cells : 1, 1);
+    if (!p->logs || !p->logged) abort();
+    for (int j = 0; j < p->nlogs; j++) p->logs[j].rect = EMPTY;
     return p;
 }
 
 void player_free(Player *p)
 {
     if (!p) return;
-    for (int k = 0; k < p->nsnaps; k++) free(p->snaps[k]);
-    free(p->snaps);
+    for (int j = 0; j < p->nlogs; j++) free(p->logs[j].items);
+    free(p->logs);
+    free(p->logged);
     heightmap_free(&p->cur);
     heightmap_free(&p->view);
     free(p);
@@ -127,36 +124,96 @@ int player_snapshot_interval(const Player *p) { return p->interval; }
 
 /* ---- seeking ---- */
 
-static const float *snapshot(const Player *p, int k) { return k == 0 ? p->stock->h : p->snaps[k - 1]; }
+/* Forgets what log j holds so far (it is being written and playback goes back before its end). */
+static void log_reset(Player *p, int j)
+{
+    Log *l = &p->logs[j];
+    for (int i = 0; i < l->count; i++) p->logged[l->items[i].cell] = 0;
+    p->used -= (size_t)l->count * sizeof *l->items;
+    l->count = 0;
+    l->rect = EMPTY;
+}
 
-/* Moves the committed state (and view, which equals it: no partial cut) to snapshot k. Only the cells
-   of the segments between the two boundaries can differ, so only those are copied. */
+/* Puts the old (back) or the new values of log j into the committed state and the view. */
+static void log_apply(Player *p, int j, bool back)
+{
+    const Log *l = &p->logs[j];
+    for (int i = 0; i < l->count; i++) {
+        float v = back ? l->items[i].before : l->items[i].after;
+        p->cur.h[l->items[i].cell] = v;
+        p->view.h[l->items[i].cell] = v;
+    }
+    p->dirty = rect_union(p->dirty, l->rect);
+}
+
+/* Moves the committed state (and view, which equals it: no partial cut) to the boundary of interval k,
+   over the logs in between. Backwards the logs are always there, unless the budget ran out: then the
+   state is taken from the stock and the complete logs. Forwards the caller has checked they are. */
 static void restore(Player *p, int k)
 {
     int b = k * p->interval;
-    Rect r = b < p->done ? segments_rect(p, b, p->done) : segments_rect(p, p->done, b);
-    copy_rect(p->cur.h, snapshot(p, k), &p->cur.grid, r);
-    copy_rect(p->view.h, snapshot(p, k), &p->cur.grid, r);
-    p->dirty = rect_union(p->dirty, r);
+    if (b < p->done) {
+        int j = (p->done - 1) / p->interval;
+        bool have = true;
+        for (int i = k; i <= j && have; i++) have = p->logs[i].complete || (i == j && !p->full);
+        if (have) {
+            for (; j >= k; j--) {
+                log_apply(p, j, true);
+                if (!p->logs[j].complete) log_reset(p, j);
+            }
+        } else {
+            for (int i = 0; i < p->nlogs; i++)
+                if (!p->logs[i].complete && p->logs[i].count) log_reset(p, i);
+            Rect all = full_rect(&p->cur.grid);
+            copy_rect(p->cur.h, p->stock->h, &p->cur.grid, all);
+            copy_rect(p->view.h, p->stock->h, &p->cur.grid, all);
+            p->dirty = all;
+            int upto = 0;
+            while (upto < k && p->logs[upto].complete) log_apply(p, upto++, false);
+            b = upto * p->interval;
+        }
+    } else {
+        for (int j = p->done / p->interval; j < k; j++) log_apply(p, j, false);
+    }
     p->done = b;
 }
 
-/* Applies segments to the committed state until `n` are done, keeping view equal to it. */
+/* Applies segments to the committed state until `n` are done, keeping view equal to it, and writes
+   the log of each interval not yet complete. */
 static void advance(Player *p, int n)
 {
-    size_t cells = (size_t)p->cur.grid.nx * (size_t)p->cur.grid.ny;
+    const Grid *g = &p->cur.grid;
     while (p->done < n) {
         const Segment *s = &p->segs->items[p->done];
         Rect r = segment_rect(p, s, 1.0);
+        int j = p->done / p->interval;
+        Log *l = &p->logs[j];
+        bool write = !l->complete && !p->full;
         sim_apply(&p->cur, s, 1.0, p->r, p->bottom);
-        copy_rect(p->view.h, p->cur.h, &p->cur.grid, r);
+        if (write && !rect_empty(r)) {
+            /* view still holds the state before this segment */
+            for (int iy = r.y0; iy <= r.y1; iy++)
+                for (int ix = r.x0; ix <= r.x1; ix++) {
+                    int cell = iy * g->nx + ix;
+                    if (p->cur.h[cell] == p->view.h[cell] || p->logged[cell]) continue;
+                    Change c = { cell, p->view.h[cell], 0 };
+                    LIST_PUSH(l, c);
+                    p->logged[cell] = 1;
+                    p->used += sizeof c;
+                    Rect one = { ix, iy, ix, iy };
+                    l->rect = rect_union(l->rect, one);
+                }
+        }
+        copy_rect(p->view.h, p->cur.h, g, r);
         p->dirty = rect_union(p->dirty, r);
         p->done++;
-        int k = p->done / p->interval;
-        if (p->done % p->interval == 0 && k >= 1 && k <= p->nsnaps && !p->snaps[k - 1]) {
-            p->snaps[k - 1] = malloc(cells * sizeof(float));
-            if (!p->snaps[k - 1]) abort();
-            memcpy(p->snaps[k - 1], p->cur.h, cells * sizeof(float));
+        if (write && (p->done % p->interval == 0 || p->done == p->segs->count)) {
+            for (int i = 0; i < l->count; i++) {
+                l->items[i].after = p->cur.h[l->items[i].cell];
+                p->logged[l->items[i].cell] = 0;
+            }
+            l->complete = true;
+            if (p->used > p->budget) p->full = true;
         }
     }
 }
@@ -191,9 +248,8 @@ void player_seek(Player *p, double t)
     p->partial = EMPTY;
 
     int k = n / p->interval;
-    if (k > p->nsnaps) k = p->nsnaps;
-    if (n < p->done) restore(p, k);                     /* passed on the way here, so it exists */
-    else if (k * p->interval > p->done && k > 0 && p->snaps[k - 1]) restore(p, k);
+    if (n < p->done) restore(p, k);
+    else if (k * p->interval > p->done && k > 0 && p->logs[k - 1].complete) restore(p, k);   /* so are all before it */
     advance(p, n);
 
     p->frac = frac;

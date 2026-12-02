@@ -139,32 +139,26 @@ TEST(seek_is_path_independent)
     fixture_free(&f);
 }
 
-TEST(widened_interval_seeks_back_correctly)
+/* With no room for the change logs the player still seeks anywhere: back from beyond the logged part
+   it starts again from the stock. */
+TEST(seeks_back_correctly_when_the_logs_do_not_fit)
 {
     Fixture f;
     if (!fixture_make(&f)) return;
     int n = f.c.segments.count;
-    size_t snap = (size_t)f.stock.grid.nx * (size_t)f.stock.grid.ny * sizeof(float);
-    Player *p = player_new_with(&f.stock, &f.c.segments, f.r, f.bottom, SMALL_INTERVAL, 3 * snap);
-    int iv = player_snapshot_interval(p);
-    CHECK(iv > SMALL_INTERVAL);
-    CHECK((n - 1) / iv <= 3);                           /* at most three snapshots after t = 0 */
-    int ks[] = { n - 1, n / 10, (9 * n) / 10, n / 2, iv, iv - 1, 2 * iv + 1, 1 };
-    for (size_t i = 0; i < sizeof ks / sizeof *ks; i++) {
-        player_seek(p, seg_time(&f, ks[i], 0.5));
-        check_surface(p, &f, ks[i], 0.5);
+    size_t budgets[] = { 0, 4096 };
+    for (size_t b = 0; b < sizeof budgets / sizeof *budgets; b++) {
+        Player *p = player_new_with(&f.stock, &f.c.segments, f.r, f.bottom, SMALL_INTERVAL, budgets[b]);
+        CHECK(player_snapshot_interval(p) == SMALL_INTERVAL);
+        int ks[] = { n - 1, n / 10, (9 * n) / 10, n / 2, SMALL_INTERVAL, SMALL_INTERVAL - 1, 2 * SMALL_INTERVAL + 1, 1, n - 2, 0 };
+        for (size_t i = 0; i < sizeof ks / sizeof *ks; i++) {
+            player_seek(p, seg_time(&f, ks[i], 0.5));
+            check_surface(p, &f, ks[i], 0.5);
+        }
+        player_free(p);
     }
-    player_free(p);
-
-    Player *only_start = player_new_with(&f.stock, &f.c.segments, f.r, f.bottom, SMALL_INTERVAL, snap - 1);
-    CHECK(player_snapshot_interval(only_start) >= n);
-    player_seek(only_start, duration(&f));
-    player_seek(only_start, seg_time(&f, n / 3, 0.5));
-    check_surface(only_start, &f, n / 3, 0.5);
-    player_free(only_start);
-
     Player *dflt = player_new(&f.stock, &f.c.segments, f.r, f.bottom);
-    CHECK(player_snapshot_interval(dflt) == PLAYER_SNAPSHOT_SEGMENTS);   /* the test map fits the budget */
+    CHECK(player_snapshot_interval(dflt) == PLAYER_SNAPSHOT_SEGMENTS);
     player_free(dflt);
     fixture_free(&f);
 }
@@ -333,7 +327,7 @@ int main(void)
     RUN(seek_to_end_matches_full_simulation);
     RUN(seek_back_restores_material);
     RUN(seek_is_path_independent);
-    RUN(widened_interval_seeks_back_correctly);
+    RUN(seeks_back_correctly_when_the_logs_do_not_fit);
     RUN(tool_position_interpolates_within_segment);
     RUN(seek_clamps_out_of_range);
     RUN(dirty_rect_covers_changes_and_resets);

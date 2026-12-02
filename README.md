@@ -364,7 +364,7 @@ changes is that the stock is not the same at every height.
   ends lower down is no wall higher up, so a thin skin beside it can still be cut off. Extra
   passes are added at the height of the target's horizontal faces beside the cut.
 - **Air is cut as little as possible.** At each depth a through cut follows only the stretches of
-  outline with material beside them, and a pocket only the rings that pass some. Material that an
+  outline with material beside them, and a pocket only the stretches of its rings that pass some. Material that an
   earlier feature has cleared away does not count. On re-entry the tool comes down fast to just
   above the depth it reached before (on a plate no rapid ever ends below the stock top).
 - **Passes start at the top of the material the cutter can reach**, which may stand higher than
