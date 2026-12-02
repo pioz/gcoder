@@ -1070,6 +1070,167 @@ static void cut_piece(Emit *e, const Polyline *p, bool reverse, double z, double
     free(l.xy);
 }
 
+/* What cut_contour_3d works out before it cuts. */
+typedef struct {
+    const Layers *layers;
+    const Feature *f;
+    const Config *cfg;
+    Shape near;                   /* the region grown by the reach of everything below: walls farther off do not matter */
+    Shape own;                    /* the region grown by the cutter's reach: material to cut in there is this cut's */
+    double *wall_area;            /* per layer: area of the target above its bottom, inside `near` (it tells when the walls change) */
+    Shape *part;                  /* per layer: the material to cut in `own` that is still there */
+    DoubleList levels;            /* the depths, descending */
+    int *wall;                    /* per depth: the layer whose keepout is the target above it, or -1 */
+    int *outline;                 /* per depth: the first depth with the same walls, hence the same outline */
+    Shape *grown;                 /* per depth that is its own outline: the walls grown by the tool radius */
+} Through;
+
+static void through_free(Through *t)
+{
+    for (int k = 0; k < t->levels.count; k++) shape_free(&t->grown[k]);
+    for (int i = 0; i < t->layers->count; i++) shape_free(&t->part[i]);
+    free(t->part);
+    free(t->grown);
+    free(t->wall);
+    free(t->outline);
+    free(t->wall_area);
+    free(t->levels.items);
+    shape_free(&t->near);
+    shape_free(&t->own);
+}
+
+/* Per layer: how much target stands near the cut, and the material that is this cut's to take. */
+static void through_layers(Through *t, const FeatureList *ordered, int idx)
+{
+    const Layers *layers = t->layers;
+    int n = layers->count;
+    t->wall_area = malloc((size_t)(n ? n : 1) * sizeof *t->wall_area);
+    t->part = calloc((size_t)(n ? n : 1), sizeof *t->part);
+    if (!t->wall_area || !t->part) abort();
+    double lo[2], hi[2];
+    shape_bounds(&t->own, lo, hi);
+    for (int i = 0; i < n; i++) {
+        const Layer *L = &layers->items[i];
+        Shape k;
+        shape_intersection(&L->keepout, &t->near, &k);
+        t->wall_area[i] = shape_area(&k);
+        shape_free(&k);
+        double a[2], b[2];
+        shape_bounds(&L->cut, a, b);
+        if (shape_is_empty(&L->cut) || a[0] > hi[0] || b[0] < lo[0] || a[1] > hi[1] || b[1] < lo[1]) continue;
+        /* only used to tell where there is material: a coarse outline does, and is far cheaper to grow */
+        material_left(L, &t->own, ordered, idx, t->cfg, &t->part[i]);
+    }
+}
+
+/* The depths: one every depth_per_pass, plus the ledges that change the walls of this cut. */
+static void through_levels(Through *t)
+{
+    const Layers *layers = t->layers;
+    double tol = t->cfg->tolerance, bottom = cut_bottom(t->f, t->cfg);
+    pass_levels(t->f->z_top, bottom, t->cfg->depth_per_pass, &t->levels);
+    for (int k = 0; k < layers->ledge_count; k++) {
+        double z = layers->ledges[k];
+        if (z >= t->f->z_top - Z_EPS || z <= bottom + Z_EPS) continue;
+        int above = layer_above(layers, z + tol), below = layer_above(layers, z - tol);
+        if (below < 0 || (above >= 0 && t->wall_area[below] - t->wall_area[above] < 0.02)) continue;
+        LIST_PUSH(&t->levels, z);
+    }
+    for (int i = 1; i < t->levels.count; i++)                 /* descending */
+        for (int j = i; j > 0 && t->levels.items[j] > t->levels.items[j - 1]; j--) {
+            double z = t->levels.items[j];
+            t->levels.items[j] = t->levels.items[j - 1];
+            t->levels.items[j - 1] = z;
+        }
+}
+
+/* Per depth: the walls above it, and their grown outline where it differs from the depth before. */
+static void through_outlines(Through *t)
+{
+    const Layers *layers = t->layers;
+    int n = t->levels.count;
+    t->outline = malloc((size_t)(n ? n : 1) * sizeof *t->outline);
+    t->wall = malloc((size_t)(n ? n : 1) * sizeof *t->wall);
+    t->grown = calloc((size_t)(n ? n : 1), sizeof *t->grown);
+    if (!t->wall || !t->outline || !t->grown) abort();
+    for (int k = 0; k < n; k++) {
+        t->wall[k] = layer_above(layers, t->levels.items[k]);
+        t->outline[k] = k;
+        if (k > 0 && t->wall[k] >= 0 && t->wall[k - 1] >= 0
+            && (t->wall[k] == t->wall[k - 1] || fabs(t->wall_area[t->wall[k]] - t->wall_area[t->wall[k - 1]]) < 0.002))
+            t->outline[k] = t->outline[k - 1];
+        if (t->wall[k] < 0 || t->outline[k] != k) continue;
+        Shape kn;
+        shape_intersection(&layers->items[t->wall[k]].keepout, &t->near, &kn);
+        shape_offset(&kn, tool_radius(t->cfg), &t->grown[k]);
+        shape_free(&kn);
+    }
+}
+
+/* The material this cut has to take between the depth before k and depth k. */
+static void through_material(const Through *t, int k, Shape *out)
+{
+    double z = t->levels.items[k], z_prev = k ? t->levels.items[k - 1] : t->f->z_top;
+    Shape material = { 0 };
+    for (int i = 0; i < t->layers->count; i++) {
+        const Layer *L = &t->layers->items[i];
+        if (L->z_top <= z + Z_EPS || L->z_bottom >= z_prev - Z_EPS || shape_is_empty(&t->part[i])) continue;
+        shape_union_into(&material, &t->part[i]);
+    }
+    memset(out, 0, sizeof *out);
+    if (!shape_is_empty(&material)) shape_simplify(&material, MATERIAL_EPS, out);
+    shape_free(&material);
+}
+
+/* At depth k, follows the outline of depth g (k itself, or a deeper one) where `material` calls for
+   it, nearest piece first, and takes what the cutter swept out of `material`.
+   This depth's own outline is followed wherever material is within the cutter's reach. A deeper one
+   runs a hair further out, mostly through the kerf just cut: it is followed only where the cutter
+   would take more than a fin off what is left. The fin goes with the deeper pass. */
+static void through_follow(Emit *e, const Through *t, int k, int g, Shape *material, int idx)
+{
+    double r = tool_radius(t->cfg), tol = t->cfg->tolerance;
+    double z = t->levels.items[k], z_prev = k ? t->levels.items[k - 1] : t->f->z_top;
+    /* The grown outline's rings have the target on their left; climb wants it on the right. */
+    bool reverse = t->cfg->direction == DIR_CLIMB;
+    Shape clip;
+    PolylineList pieces;
+    shape_offset(material, g == t->outline[k] ? r + tol : r - THIN_FIN, &clip);
+    shape_clip_rings(&t->grown[g], &clip, &pieces);
+    shape_free(&clip);
+    SegList cut = { 0 };
+    bool *done = calloc((size_t)(pieces.count ? pieces.count : 1), sizeof *done);
+    if (!done) abort();
+    for (int left = pieces.count; left > 0; left--) {
+        int best = -1;
+        double best_d = INFINITY;
+        for (int i = 0; i < pieces.count; i++) {
+            const Polyline *p = &pieces.items[i];
+            if (done[i] || p->n < 2) continue;
+            const double *s = reverse ? &p->xy[2 * (p->n - 1)] : p->xy;
+            double d = hypot(s[0] - e->x, s[1] - e->y);
+            if (d < best_d) { best_d = d; best = i; }
+        }
+        if (best < 0) break;
+        done[best] = true;
+        cut_piece(e, &pieces.items[best], reverse, z, z_prev, k > 0, idx, &cut);
+    }
+    free(done);
+    polylinelist_free(&pieces);
+    if (cut.count) {
+        Shape swept, rest, solid;
+        shape_from_swept_segments(&cut, r, &swept);
+        shape_difference(material, &swept, &rest);
+        shape_open(&rest, tol / 2, &solid);
+        shape_free(&swept);
+        shape_free(&rest);
+        shape_free(material);
+        shape_simplify(&solid, MATERIAL_EPS, material);
+        shape_free(&solid);
+    }
+    seglist_free(&cut);
+}
+
 /* A cut that goes all the way through a 3D stock, along the outline of the target. Two things
    differ from a flat stock.
    The material is not at every height: at each depth only the stretches of outline that have
@@ -1082,148 +1243,32 @@ static void cut_piece(Emit *e, const Polyline *p, bool reverse, double z, double
    pass that ends on a ledge is exactly at its height. */
 static void cut_contour_3d(Emit *e, const Layers *layers, const FeatureList *ordered, int idx)
 {
-    const Feature *f = &ordered->items[idx];
-    const Config *cfg = e->cfg;
-    double r = tool_radius(cfg), tol = cfg->tolerance;
-    Shape near, own;
-    shape_offset(&f->region, 2 * r + 4 * tol, &near);
-    shape_offset(&f->region, r + tol, &own);       /* the cutter reaches a radius beyond the region */
+    Through t;
+    memset(&t, 0, sizeof t);
+    t.layers = layers;
+    t.f = &ordered->items[idx];
+    t.cfg = e->cfg;
+    double r = tool_radius(t.cfg), tol = t.cfg->tolerance;
+    shape_offset(&t.f->region, 2 * r + 4 * tol, &t.near);
+    shape_offset(&t.f->region, r + tol, &t.own);       /* the cutter reaches a radius beyond the region */
+    through_layers(&t, ordered, idx);
+    through_levels(&t);
+    through_outlines(&t);
 
-    /* per layer: the target above its bottom as far as it matters to this cut (its area tells when
-       it changes), and this feature's share of the material to cut */
-    int n = layers->count;
-    double *wall_area = malloc((size_t)(n ? n : 1) * sizeof *wall_area);
-    Shape *part = calloc((size_t)(n ? n : 1), sizeof *part);
-    if (!wall_area || !part) abort();
-    double lo[2], hi[2];
-    shape_bounds(&own, lo, hi);
-    for (int i = 0; i < n; i++) {
-        const Layer *L = &layers->items[i];
-        Shape k;
-        shape_intersection(&L->keepout, &near, &k);
-        wall_area[i] = shape_area(&k);
-        shape_free(&k);
-        double a[2], b[2];
-        shape_bounds(&L->cut, a, b);
-        if (shape_is_empty(&L->cut) || a[0] > hi[0] || b[0] < lo[0] || a[1] > hi[1] || b[1] < lo[1]) continue;
-        /* only used to tell where there is material: a coarse outline does, and is far cheaper to grow */
-        material_left(L, &own, ordered, idx, cfg, &part[i]);
-    }
-
-    /* depths: every depth_per_pass, plus the ledges that change the walls here */
-    DoubleList levels;
-    double bottom = cut_bottom(f, cfg);
-    pass_levels(f->z_top, bottom, cfg->depth_per_pass, &levels);
-    for (int k = 0; k < layers->ledge_count; k++) {
-        double z = layers->ledges[k];
-        if (z >= f->z_top - Z_EPS || z <= bottom + Z_EPS) continue;
-        int above = layer_above(layers, z + tol), below = layer_above(layers, z - tol);
-        if (below < 0 || (above >= 0 && wall_area[below] - wall_area[above] < 0.02)) continue;
-        LIST_PUSH(&levels, z);
-    }
-    for (int i = 1; i < levels.count; i++)                 /* descending */
-        for (int j = i; j > 0 && levels.items[j] > levels.items[j - 1]; j--) {
-            double t = levels.items[j];
-            levels.items[j] = levels.items[j - 1];
-            levels.items[j - 1] = t;
-        }
-
-    /* the grown outline for each depth */
-    /* wall[k]: the layer whose keepout is the target above depth k. outline[k]: the first depth with
-       the same outline (the target near this cut does not change between them). */
-    int *outline = malloc((size_t)(levels.count ? levels.count : 1) * sizeof *outline);
-    int *wall = malloc((size_t)(levels.count ? levels.count : 1) * sizeof *wall);
-    Shape *grown = calloc((size_t)(levels.count ? levels.count : 1), sizeof *grown);
-    if (!wall || !outline || !grown) abort();
-    for (int k = 0; k < levels.count; k++) {
-        wall[k] = layer_above(layers, levels.items[k]);
-        outline[k] = k;
-        if (k > 0 && wall[k] >= 0 && wall[k - 1] >= 0
-            && (wall[k] == wall[k - 1] || fabs(wall_area[wall[k]] - wall_area[wall[k - 1]]) < 0.002))
-            outline[k] = outline[k - 1];
-        if (wall[k] < 0 || outline[k] != k) continue;
-        Shape kn;
-        shape_intersection(&layers->items[wall[k]].keepout, &near, &kn);
-        shape_offset(&kn, r, &grown[k]);
-        shape_free(&kn);
-    }
-
-    /* The grown outline's rings have the target on their left; climb wants it on the right. */
-    bool reverse = cfg->direction == DIR_CLIMB;
-    for (int k = 0; k < levels.count; k++) {
-        double z = levels.items[k], z_prev = k ? levels.items[k - 1] : f->z_top;
-        if (wall[k] < 0) continue;
-        /* material to cut between the depth before and this one, in this feature */
-        Shape material = { 0 };
-        for (int i = 0; i < n; i++) {
-            const Layer *L = &layers->items[i];
-            if (L->z_top <= z + Z_EPS || L->z_bottom >= z_prev - Z_EPS || shape_is_empty(&part[i])) continue;
-            shape_union_into(&material, &part[i]);
-        }
-        if (!shape_is_empty(&material)) {
-            Shape coarse;
-            shape_simplify(&material, MATERIAL_EPS, &coarse);
-            shape_free(&material);
-            material = coarse;
-        }
-        for (int j = k; j < levels.count && !shape_is_empty(&material); j++) {
-            int g = outline[j];                              /* the depth that holds this outline */
-            if (j > k && g <= k) continue;                     /* the same outline as this depth's */
-            if (j > k && g != j) continue;                     /* already done at the depth that holds it */
-            /* This depth's own outline is followed wherever material is within the cutter's reach. A
-               deeper one runs a hair further out, mostly through the kerf just cut: it is followed
-               only where the cutter would take more than a fin off what is left. The fin goes with
-               the deeper pass. */
-            Shape clip;
-            PolylineList pieces;
-            shape_offset(&material, j == k ? r + tol : r - THIN_FIN, &clip);
-            shape_clip_rings(&grown[g], &clip, &pieces);
-            shape_free(&clip);
-            SegList cut = { 0 };
-            bool *done = calloc((size_t)(pieces.count ? pieces.count : 1), sizeof *done);
-            if (!done) abort();
-            for (int left = pieces.count; left > 0; left--) {
-                int best = -1;
-                double best_d = INFINITY;
-                for (int i = 0; i < pieces.count; i++) {
-                    const Polyline *p = &pieces.items[i];
-                    if (done[i] || p->n < 2) continue;
-                    const double *s = reverse ? &p->xy[2 * (p->n - 1)] : p->xy;
-                    double d = hypot(s[0] - e->x, s[1] - e->y);
-                    if (d < best_d) { best_d = d; best = i; }
-                }
-                if (best < 0) break;
-                done[best] = true;
-                cut_piece(e, &pieces.items[best], reverse, z, z_prev, k > 0, idx, &cut);
-            }
-            free(done);
-            polylinelist_free(&pieces);
-            if (cut.count) {
-                Shape swept, rest, solid;
-                shape_from_swept_segments(&cut, r, &swept);
-                shape_difference(&material, &swept, &rest);
-                shape_open(&rest, tol / 2, &solid);
-                shape_free(&swept);
-                shape_free(&rest);
-                shape_free(&material);
-                shape_simplify(&solid, MATERIAL_EPS, &material);
-                shape_free(&solid);
-            }
-            seglist_free(&cut);
+    for (int k = 0; k < t.levels.count; k++) {
+        if (t.wall[k] < 0) continue;
+        Shape material;
+        through_material(&t, k, &material);
+        /* this depth's outline, then each different outline of the depths below */
+        for (int j = k; j < t.levels.count && !shape_is_empty(&material); j++) {
+            int g = t.outline[j];
+            if (j > k && (g <= k || g != j)) continue;     /* this depth's own, or done at the depth that holds it */
+            through_follow(e, &t, k, g, &material, idx);
         }
         shape_free(&material);
     }
     retract(e);
-    for (int k = 0; k < levels.count; k++) shape_free(&grown[k]);
-    for (int i = 0; i < n; i++) shape_free(&part[i]);
-    free(part);
-    free(grown);
-    free(wall);
-    free(outline);
-    free(wall_area);
-    free(levels.items);
-    shape_free(&near);
-    shape_free(&own);
+    through_free(&t);
 }
 
 /* ---- fixtures ---- */

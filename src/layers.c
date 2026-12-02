@@ -754,116 +754,145 @@ static bool removal_of_3d_stock(Layers *l, double r, Error *err)
     return ok;
 }
 
-bool layers_build(const MeshList *stock, const MeshList *target, const Config *cfg, Layers *out,
-                  IssueList *issues, Error *err)
+/* ---- layers_build, phase by phase ---- */
+
+/* What the faces of the two meshes gave, kept until the layers are made. */
+typedef struct {
+    TriList sloped;               /* the target's own sloped faces that look up */
+    TriList leaning;              /* the target's walls that are not quite vertical */
+    DoubleList flat_z;            /* Z of the target's horizontal faces */
+} Faces;
+
+static void faces_free(Faces *f)
 {
-    memset(out, 0, sizeof *out);
-    double tol = cfg->tolerance;
-    double r = tol / 2;           /* opening radius: drops differences thinner than tol */
-    TriList sloped = { 0 }, leaning = { 0 }, stock_sloped = { 0 };
-    DoubleList flat_z = { 0 };
-    bool faces = check_faces(stock, false, NULL, 0, &stock_sloped, NULL, NULL, err)
-              && check_faces(target, true, &stock_sloped, 2 * tol, &sloped, &leaning, &flat_z, err);
+    free(f->sloped.items);
+    free(f->leaning.items);
+    free(f->flat_z.items);
+    memset(f, 0, sizeof *f);
+}
+
+/* Sorts out the faces of both meshes and checks that the bodies can be worked at all: sets
+   out->stock_is_3d and fills `faces`. */
+static bool read_faces(const MeshList *stock, const MeshList *target, double tol, Layers *out, Faces *faces, Error *err)
+{
+    TriList stock_sloped = { 0 };
+    bool ok = check_faces(stock, false, NULL, 0, &stock_sloped, NULL, NULL, err)
+           && check_faces(target, true, &stock_sloped, 2 * tol, &faces->sloped, &faces->leaning, &faces->flat_z, err);
     for (int i = 0; i < stock_sloped.count && !out->stock_is_3d; i++) out->stock_is_3d = stock_sloped.items[i].body >= 0;
     free(stock_sloped.items);
-    if (!faces) {
-        free(sloped.items);
-        free(leaning.items);
-        free(flat_z.items);
-        out->stock_is_3d = false;
-        return false;
-    }
+    if (!ok) return false;
     int stock_triangles = 0;
     for (int b = 0; b < stock->count; b++) stock_triangles += stock->items[b].nt;
-    if (stock_triangles == 0 || !check_z_extent(stock, target, tol, err)) {
-        free(sloped.items);
-        free(leaning.items);
-        free(flat_z.items);
-        out->stock_is_3d = false;
-        if (stock_triangles == 0) return fail(err, "stock section is not closed near (0.000, 0.000)");
+    if (stock_triangles == 0) return fail(err, "stock section is not closed near (0.000, 0.000)");
+    return check_z_extent(stock, target, tol, err);
+}
+
+/* The Z levels and the empty layers between them, top to bottom; for a 3D stock also the ledges: the
+   target's horizontal faces strictly inside the stock, descending, merged within tol. */
+static bool make_layers(const MeshList *stock, const MeshList *target, const Faces *faces, double tol, Layers *out,
+                        Error *err)
+{
+    DoubleList levels = { 0 };
+    if (!collect_levels(stock, target, out, &faces->flat_z, tol, &levels, err)) {
+        free(levels.items);
         return false;
     }
-    build_surfaces(&sloped, out);
-    free(sloped.items);
-
-    DoubleList levels = { 0 };
-    bool ok = collect_levels(stock, target, out, &flat_z, tol, &levels, err);
-    if (ok && out->stock_is_3d && flat_z.count) {
-        qsort(flat_z.items, (size_t)flat_z.count, sizeof *flat_z.items, cmp_double);
-        out->ledges = malloc((size_t)flat_z.count * sizeof *out->ledges);
+    int n = levels.count - 1;
+    if (n < 1) {
+        free(levels.items);
+        return fail(err, "stock has no height");
+    }
+    if (out->stock_is_3d && faces->flat_z.count) {
+        DoubleList z = { 0 };
+        for (int i = 0; i < faces->flat_z.count; i++) LIST_PUSH(&z, faces->flat_z.items[i]);
+        qsort(z.items, (size_t)z.count, sizeof *z.items, cmp_double);
+        out->ledges = malloc((size_t)z.count * sizeof *out->ledges);
         if (!out->ledges) abort();
-        for (int i = flat_z.count - 1; i >= 0; i--) {
-            double z = flat_z.items[i];
-            if (z >= levels.items[levels.count - 1] - tol || z <= levels.items[0] + tol) continue;
-            if (out->ledge_count && out->ledges[out->ledge_count - 1] - z <= tol) continue;
-            out->ledges[out->ledge_count++] = z;
+        for (int i = z.count - 1; i >= 0; i--) {
+            if (z.items[i] >= levels.items[n] - tol || z.items[i] <= levels.items[0] + tol) continue;
+            if (out->ledge_count && out->ledges[out->ledge_count - 1] - z.items[i] <= tol) continue;
+            out->ledges[out->ledge_count++] = z.items[i];
         }
+        free(z.items);
     }
-    free(flat_z.items);
-    if (ok) {
-        int n = levels.count - 1;
-        if (n < 1) { free(levels.items); layers_free(out); return fail(err, "stock has no height"); }
-        out->items = calloc((size_t)n, sizeof *out->items);
-        if (!out->items) abort();
-        out->count = n;
-        out->stock_top = levels.items[n];
-        out->stock_bottom = levels.items[0];
-        for (int i = 0; i < n; i++) {
-            Layer *L = &out->items[i];
-            L->z_top = levels.items[n - i];
-            L->z_bottom = levels.items[n - i - 1];
-        }
+    out->items = calloc((size_t)n, sizeof *out->items);
+    if (!out->items) abort();
+    out->count = n;
+    out->stock_top = levels.items[n];
+    out->stock_bottom = levels.items[0];
+    for (int i = 0; i < n; i++) {
+        out->items[i].z_top = levels.items[n - i];
+        out->items[i].z_bottom = levels.items[n - i - 1];
     }
-    for (int i = 0; ok && i < out->count; i++) {
+    free(levels.items);
+    return true;
+}
+
+/* Each layer's stock and target sections, as the meshes give them. */
+static bool take_sections(const MeshList *stock, const MeshList *target, Layers *out, Error *err)
+{
+    for (int i = 0; i < out->count; i++) {
         Layer *L = &out->items[i];
-        ok = layer_section(stock, "stock", L, out->stock_is_3d, &L->stock, err)
-          && layer_section(target, "target", L, out->stock_is_3d, &L->target, err);
+        if (!layer_section(stock, "stock", L, out->stock_is_3d, &L->stock, err)
+            || !layer_section(target, "target", L, out->stock_is_3d, &L->target, err))
+            return false;
     }
-    if (ok) ok = uncover_surfaces(out, target, tol, err);
-    for (int i = 0; ok && i < out->count; i++) {
+    return true;
+}
+
+/* Adds to each layer's target what the sections alone do not show as target. */
+static void complete_targets(Layers *out, const TriList *leaning, double tol)
+{
+    for (int i = 0; i < out->count; i++) {
         Layer *L = &out->items[i];
         double mid = (L->z_top + L->z_bottom) / 2;
         /* Under the top of a sloped surface its whole region is target here: what lies between the
            top and the slope is not removed layer by layer. */
-        for (int k = 0; ok && k < out->surface_count; k++) {
+        for (int k = 0; k < out->surface_count; k++) {
             const SlopeSurface *sf = &out->surfaces[k];
             if (L->z_top > sf->z_max + tol) continue;
-            Shape fill, u;
+            Shape fill;
             shape_intersection(&sf->region, &L->stock, &fill);
-            shape_union(&L->target, &fill, &u);
+            shape_union_into(&L->target, &fill);
             shape_free(&fill);
-            shape_free(&L->target);
-            L->target = u;
         }
         /* A wall that leans is target over its whole footprint, not just up to where this layer's
            section happens to cross it: no film is left to remove between the two. */
-        if (ok && leaning.count) {
-            Shape foot, fill, u;
-            project_triangles(&leaning, mid, &foot);
+        if (leaning->count) {
+            Shape foot, fill;
+            project_triangles(leaning, mid, &foot);
             shape_intersection(&foot, &L->stock, &fill);
-            shape_union(&L->target, &fill, &u);
+            shape_union_into(&L->target, &fill);
             shape_free(&foot);
             shape_free(&fill);
-            shape_free(&L->target);
-            L->target = u;
         }
     }
-    free(leaning.items);
+}
+
+/* The target must be inside the stock in every layer. With a 2.5D stock neither body may have an
+   undercut: a layer wider than the one below it. (A 3D stock may; removal_of_3d_stock has its own
+   rule.) r is the opening radius that drops what is thinner than the tolerance. */
+static bool check_sections(const Layers *out, double r, Error *err)
+{
     double x = 0, y = 0;
-    for (int i = 0; ok && i < out->count; i++) {
-        ok = difference_is_empty(&out->items[i].target, &out->items[i].stock, r, &x, &y);
-        if (!ok) fail(err, "target has material outside the stock near (%.3f, %.3f)", x, y);
-    }
-    for (int i = 0; ok && !out->stock_is_3d && i + 1 < out->count; i++) {
+    for (int i = 0; i < out->count; i++)
+        if (!difference_is_empty(&out->items[i].target, &out->items[i].stock, r, &x, &y))
+            return fail(err, "target has material outside the stock near (%.3f, %.3f)", x, y);
+    for (int i = 0; !out->stock_is_3d && i + 1 < out->count; i++) {
         const Layer *up = &out->items[i], *down = &out->items[i + 1];
-        ok = difference_is_empty(&up->stock, &down->stock, r, &x, &y);
-        if (!ok) fail(err, "undercut: stock is not reachable from above near (%.3f, %.3f)", x, y);
-        else {
-            ok = difference_is_empty(&up->target, &down->target, r, &x, &y);
-            if (!ok) fail(err, "undercut: target is not reachable from above near (%.3f, %.3f)", x, y);
-        }
+        if (!difference_is_empty(&up->stock, &down->stock, r, &x, &y))
+            return fail(err, "undercut: stock is not reachable from above near (%.3f, %.3f)", x, y);
+        if (!difference_is_empty(&up->target, &down->target, r, &x, &y))
+            return fail(err, "undercut: target is not reachable from above near (%.3f, %.3f)", x, y);
     }
-    for (int i = 0; ok && i < out->count; i++) {
+    return true;
+}
+
+/* Each layer's material to cut (stock - target, opened), the differences too thin to cut, and the
+   keepout: the target of this layer and of all those above. With a 2.5D stock the removal is the cut. */
+static void derive_cuts(Layers *out, double r)
+{
+    for (int i = 0; i < out->count; i++) {
         Layer *L = &out->items[i];
         Shape d;
         shape_difference(&L->stock, &L->target, &d);
@@ -875,11 +904,36 @@ bool layers_build(const MeshList *stock, const MeshList *target, const Config *c
         if (!out->stock_is_3d) shape_copy(&L->cut, &L->removal);
         else simplify_in_place(&L->cut);
     }
-    if (ok && out->stock_is_3d) ok = removal_of_3d_stock(out, r, err);
+}
+
+bool layers_build(const MeshList *stock, const MeshList *target, const Config *cfg, Layers *out,
+                  IssueList *issues, Error *err)
+{
+    memset(out, 0, sizeof *out);
+    double tol = cfg->tolerance;
+    double r = tol / 2;           /* opening radius: drops differences thinner than tol */
+    Faces faces;
+    memset(&faces, 0, sizeof faces);
+
+    bool ok = read_faces(stock, target, tol, out, &faces, err);
+    if (ok) {
+        build_surfaces(&faces.sloped, out);
+        ok = make_layers(stock, target, &faces, tol, out, err)
+          && take_sections(stock, target, out, err)
+          && uncover_surfaces(out, target, tol, err);
+    }
+    if (ok) {
+        complete_targets(out, &faces.leaning, tol);
+        ok = check_sections(out, r, err);
+    }
+    if (ok) {
+        derive_cuts(out, r);
+        if (out->stock_is_3d) ok = removal_of_3d_stock(out, r, err);
+    }
     if (ok && out->stock_is_3d && out->surface_count && issues)
         issue_add(issues, SEV_WARNING, "slope_on_3d_stock", NULL,
                   "the target has sloped faces of its own on a 3D stock: that has not been tried, check the result in the viewer");
-    free(levels.items);
+    faces_free(&faces);
     if (!ok) layers_free(out);
     return ok;
 }
