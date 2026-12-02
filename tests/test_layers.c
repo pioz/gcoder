@@ -492,14 +492,14 @@ TEST(small_ignored_pieces_are_recorded_together)
     mesh_free(&stock); mesh_free(&target);
 }
 
-/* A box that leans a little, as 176 slabs each a hair further along, in a 3D stock: every layer adds
+/* A box that leans a little, as 173 slabs each a hair further along, in a 3D stock: every layer adds
    a corner next to the one above, on a long edge. Whatever is done to keep the growing keepout small
    must not let it shrink layer after layer: the last one covers every target section, within the
    precision of the kept outlines. */
 TEST(keepout_of_a_leaning_body_does_not_shrink_with_the_layers)
 {
-    enum { SLABS = 176 };
-    const double height = 17.6, dz = height / SLABS, shift = 0.00175, turn = 3 * 3.14159265358979323846 / 180;
+    enum { SLABS = 173 };                     /* not a whole number of the blocks the keepout is made in */
+    const double height = 17.3, dz = height / SLABS, shift = 0.00175, turn = 3 * 3.14159265358979323846 / 180;
     double profile[6][2] = { { 0, height }, { 2, height }, { 4, height - 1 }, { 6, height - 1 }, { 8, height }, { 44, height } };
     Config cfg = make_cfg();
     Mesh stock = shape_profile_plate(20, profile, 6), target = shape_profile_plate(20, profile, 6);
@@ -534,7 +534,7 @@ TEST(keepout_of_a_leaning_body_does_not_shrink_with_the_layers)
         for (int i = 0; i < missing.count; i++)
             for (int k = 0; k < missing.items[i].n; k++)
                 far = fmax(far, shape_boundary_distance(kept, missing.items[i].xy[2 * k], missing.items[i].xy[2 * k + 1]));
-        CHECK(far < 0.003);                       /* it was 0.016 when each layer simplified the one above */
+        CHECK(far < 0.0005);                      /* 0.0001 as it is; 0.016 when each layer simplified the one above */
         shape_free(&all); shape_free(&missing);
         layers_free(&l);
     }

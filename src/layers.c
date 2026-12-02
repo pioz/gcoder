@@ -914,7 +914,7 @@ static void derive_cuts(Layers *out, double r)
            every layer is most of the work. So the exact union grows only once per block of layers,
            and a layer's keepout is that union, simplified once by KEEPOUT_EPS, plus the targets of
            its own block. Simplified once: a simplified shape is never simplified again, so what a
-           keepout can be short of the true union stays within KEEPOUT_EPS however many the layers. */
+           keepout can be short of the true union stays at about KEEPOUT_EPS however many the layers. */
         shape_union_into(&block, &L->target);
         shape_union(&base, &block, &L->keepout);
         if ((i + 1) % KEEPOUT_BLOCK == 0) {
