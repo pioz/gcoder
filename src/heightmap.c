@@ -270,16 +270,16 @@ void heightmap_from_layers(const Layers *layers, bool target, double tool_radius
         float z = (float)L->z_top;
         runs_of(&g, target ? &L->target : &L->stock, &here);
         for (int iy = 0; iy < g.ny; iy++) {
-            const int *a = above.at + above.start[iy], *a_end = above.at + above.start[iy + 1];
-            const int *b = here.at + here.start[iy], *b_end = here.at + here.start[iy + 1];
+            int a = above.start[iy], a_end = above.start[iy + 1];       /* positions in above.at */
+            int b = here.start[iy], b_end = here.start[iy + 1];         /* and in here.at */
             size_t row = (size_t)iy * (size_t)g.nx;
             bool inside = false;      /* in this layer's section, after the indices taken so far */
             int from = -1;            /* where a stretch of cells that change began, or -1 */
             while (a < a_end || b < b_end) {
                 int at;
                 bool in_here = inside;        /* before the index taken now: it holds up to that cell */
-                if (b == b_end || (a < a_end && *a <= *b)) at = *a++;
-                else { at = *b++; inside = !inside; }
+                if (b == b_end || (a < a_end && above.at[a] <= here.at[b])) at = above.at[a++];
+                else { at = here.at[b++]; inside = !inside; }
                 if (from < 0) { from = at; continue; }
                 /* the cells from..at-1 change; no index lies between them, so all go the same way */
                 for (int ix = from; ix < at; ix++) {

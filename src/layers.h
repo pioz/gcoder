@@ -11,7 +11,8 @@ typedef struct {
     Shape stock, target;          /* sections at the layer's mid height */
     Shape cut;                    /* stock - target, opened by tolerance / 2 (thinner than tolerance is noise) */
     Shape removal;                /* where the tool has to clear this layer: `cut`, or more for a 3D stock (see Layers) */
-    Shape keepout;                /* union of the target sections of this layer and all layers above */
+    Shape keepout;                /* union of the target sections of this layer and all layers above (3D stock:
+                                     within a few microns, see derive_cuts and OUTLINE_EPS in layers.c) */
 } Layer;
 /* One triangle of a sloped face, counter-clockwise seen from above. Its plane is
    z = p[0][2] + gx * (x - p[0][0]) + gy * (y - p[0][1]). */

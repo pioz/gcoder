@@ -698,7 +698,8 @@ void layers_free(Layers *l)
     memset(l, 0, sizeof *l);
 }
 
-#define KEEPOUT_EPS 1e-4          /* mm: vertices this close to the line of their neighbours are dropped as a keepout grows */
+#define KEEPOUT_EPS 1e-4          /* mm: a 3D stock's keepouts are made on a union simplified, once, by this much */
+#define KEEPOUT_BLOCK 8           /* layers between two exact unions of the targets above */
 #define OUTLINE_EPS 0.002         /* mm: the outlines of a 3D stock's regions are simplified by this much */
 
 static void simplify_in_place(Shape *s)
@@ -890,7 +891,10 @@ static bool check_sections(const Layers *layers, double r, Error *err)
    keepout: the target of this layer and of all those above. With a 2.5D stock the removal is the cut. */
 static void derive_cuts(Layers *out, double r)
 {
-    Shape above = { 0 };          /* 3D stock: the keepout of the layer above, lightly simplified */
+    /* 3D stock: the keepout is made in blocks of layers (see below) */
+    Shape before = { 0 };         /* the targets of the blocks above, united exactly */
+    Shape base = { 0 };           /* `before`, simplified once */
+    Shape block = { 0 };          /* the targets of this block down to this layer, united */
     for (int i = 0; i < out->count; i++) {
         Layer *L = &out->items[i];
         Shape d;
@@ -898,20 +902,31 @@ static void derive_cuts(Layers *out, double r)
         shape_open(&d, r, &L->cut);
         record_ignored(&d, &L->cut, r, L->z_bottom, out);
         shape_free(&d);
-        if (i == 0) shape_copy(&L->target, &L->keepout);
-        else shape_union(out->stock_is_3d ? &above : &out->items[i - 1].keepout, &L->target, &L->keepout);
         if (!out->stock_is_3d) {
+            if (i == 0) shape_copy(&L->target, &L->keepout);
+            else shape_union(&out->items[i - 1].keepout, &L->target, &L->keepout);
             shape_copy(&L->cut, &L->removal);
-        } else {
-            simplify_in_place(&L->cut);
-            /* The outline of a 3D body slides from layer to layer, so the union of the targets above
-               gathers the vertices of every one of them, and each layer's union is made on the one
-               before. The next one is made on a copy without the vertices that change nothing. */
-            shape_free(&above);
-            shape_simplify(&L->keepout, KEEPOUT_EPS, &above);
+            continue;
+        }
+        simplify_in_place(&L->cut);
+        /* The outline of a 3D body slides from layer to layer, so the union of the targets above
+           gathers the vertices of every one of them: tens of thousands, and a union on that for
+           every layer is most of the work. So the exact union grows only once per block of layers,
+           and a layer's keepout is that union, simplified once by KEEPOUT_EPS, plus the targets of
+           its own block. Simplified once: a simplified shape is never simplified again, so what a
+           keepout can be short of the true union stays within KEEPOUT_EPS however many the layers. */
+        shape_union_into(&block, &L->target);
+        shape_union(&base, &block, &L->keepout);
+        if ((i + 1) % KEEPOUT_BLOCK == 0) {
+            shape_union_into(&before, &block);
+            shape_free(&block);
+            shape_free(&base);
+            shape_simplify(&before, KEEPOUT_EPS, &base);
         }
     }
-    shape_free(&above);
+    shape_free(&before);
+    shape_free(&base);
+    shape_free(&block);
 }
 
 bool layers_build(const MeshList *stock, const MeshList *target, const Config *cfg, Layers *out,

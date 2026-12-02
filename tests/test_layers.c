@@ -492,6 +492,55 @@ TEST(small_ignored_pieces_are_recorded_together)
     mesh_free(&stock); mesh_free(&target);
 }
 
+/* A box that leans a little, as 176 slabs each a hair further along, in a 3D stock: every layer adds
+   a corner next to the one above, on a long edge. Whatever is done to keep the growing keepout small
+   must not let it shrink layer after layer: the last one covers every target section, within the
+   precision of the kept outlines. */
+TEST(keepout_of_a_leaning_body_does_not_shrink_with_the_layers)
+{
+    enum { SLABS = 176 };
+    const double height = 17.6, dz = height / SLABS, shift = 0.00175, turn = 3 * 3.14159265358979323846 / 180;
+    double profile[6][2] = { { 0, height }, { 2, height }, { 4, height - 1 }, { 6, height - 1 }, { 8, height }, { 44, height } };
+    Config cfg = make_cfg();
+    Mesh stock = shape_profile_plate(20, profile, 6), target = shape_profile_plate(20, profile, 6);
+    shape_translate(&stock, 60, 0, 0);
+    shape_translate(&target, 60, 0, 0);
+    for (int body = 0; body < 2; body++)
+        for (int i = 0; i < SLABS; i++) {
+            double len = body ? 30 : 38;          /* the stock is longer at the leading end only */
+            double c[4][2] = { { 0, 0 }, { len, 0 }, { len, 10 }, { 0, 10 } };
+            Loop l = { malloc(8 * sizeof(double)), 4 };
+            if (!l.xy) abort();
+            for (int k = 0; k < 4; k++) {
+                l.xy[2 * k] = 5 + i * shift + c[k][0] * cos(turn) - c[k][1] * sin(turn);
+                l.xy[2 * k + 1] = 15 + c[k][0] * sin(turn) + c[k][1] * cos(turn);
+            }
+            shape_add_walls(body ? &target : &stock, l, height - (i + 1) * dz, height - i * dz);    /* slab 0 on top */
+            loop_free(&l);
+        }
+    MeshList s = { &stock, 1, 1 }, t = { &target, 1, 1 };
+    Layers l; Error err = { { 0 } };
+    bool ok = layers_build(&s, &t, &cfg, &l, NULL, &err);
+    if (!ok) fprintf(stderr, "%s\n", err.msg);
+    CHECK(ok);
+    if (ok) {
+        CHECK(l.stock_is_3d);
+        CHECK(l.count >= SLABS);
+        Shape all = { 0 }, missing;
+        for (int i = 0; i < l.count; i++) shape_union_into(&all, &l.items[i].target);
+        const Shape *kept = &l.items[l.count - 1].keepout;
+        shape_difference(&all, kept, &missing);
+        double far = 0;
+        for (int i = 0; i < missing.count; i++)
+            for (int k = 0; k < missing.items[i].n; k++)
+                far = fmax(far, shape_boundary_distance(kept, missing.items[i].xy[2 * k], missing.items[i].xy[2 * k + 1]));
+        CHECK(far < 0.003);                       /* it was 0.016 when each layer simplified the one above */
+        shape_free(&all); shape_free(&missing);
+        layers_free(&l);
+    }
+    mesh_free(&stock); mesh_free(&target);
+}
+
 int main(void)
 {
     RUN(new_hole_gives_one_layer_one_region);
@@ -522,5 +571,6 @@ int main(void)
     RUN(target_lower_than_stock_top_is_facing);
     RUN(target_within_tolerance_of_the_stock_is_accepted);
     RUN(small_ignored_pieces_are_recorded_together);
+    RUN(keepout_of_a_leaning_body_does_not_shrink_with_the_layers);
     TEST_MAIN_END;
 }
